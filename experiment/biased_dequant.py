@@ -49,51 +49,69 @@ class BiasedDequant:
             best_indices = None
             
             # Initial thresholds might need better initialization now
-            # 1-8: Percentile-based initializations with varying ranges
+            # Initial thresholds might need better initialization now
+            # Generate many varied initializations
             inits = []
-            for p_start in [0, 0.5, 1, 2, 5, 10]:
-                p_end = 100 - p_start
-                inits.append(np.linspace(np.percentile(y_row, p_start), np.percentile(y_row, p_end), self.n_centroids + 1)[1:-1])
+            # 1. Percentile-based (coarse to fine)
+            for p in [0, 0.1, 0.5, 1, 2, 5, 10, 20]:
+                inits.append(np.linspace(np.percentile(y_row, p), np.percentile(y_row, 100 - p), self.n_centroids + 1)[1:-1])
             
-            # 9. Equi-probable
+            # 2. Equi-probable at different granularities
             inits.append(np.percentile(y_row, np.linspace(0, 100, self.n_centroids + 1)[1:-1]))
+            inits.append(np.percentile(y_row, np.linspace(1, 99, self.n_centroids + 1)[1:-1]))
             
-            # 10. Gaussian-optimal (standard N(0, 1/d) assumption)
+            # 3. Random samples as centroids (thresholds as midpoints)
+            for s in range(5):
+                seeds = rng.choice(y_row, self.n_centroids, replace=False)
+                seeds.sort()
+                inits.append((seeds[:-1] + seeds[1:]) / 2.0)
+            
+            # 4. Gaussian-optimal (standard N(0, 1/d) assumption)
             sigma = 1.0 / np.sqrt(self.d)
             inits.append(np.linspace(-3 * sigma, 3 * sigma, self.n_centroids + 1)[1:-1])
+
+            best_init_mse = float('inf')
+            best_init_thresholds = None
             
+            # Phase 1: Fast evaluation of initializations (10 steps)
             for start_thresholds in inits:
                 row_thresholds = start_thresholds.copy()
-                curr_indices = np.zeros_like(y_row, dtype=np.int32)
-                curr_means = np.zeros(self.n_centroids)
-                
-                for _ in range(100):  # More iterations for refinement
+                for _ in range(10):
                     curr_indices = np.digitize(y_row, row_thresholds)
                     curr_indices = np.clip(curr_indices, 0, self.n_centroids - 1)
-                    
+                    curr_means = np.zeros(self.n_centroids)
                     for i in range(self.n_centroids):
                         mask = (curr_indices == i)
                         if np.any(mask):
                             curr_means[i] = np.mean(y_row[mask])
                         else:
-                            # Handle empty bins better
-                            if i == 0:
-                                curr_means[i] = row_thresholds[0] - 1e-6
-                            elif i == self.n_centroids - 1:
-                                curr_means[i] = row_thresholds[-1] + 1e-6
-                            else:
-                                curr_means[i] = (row_thresholds[i-1] + row_thresholds[i]) / 2.0
-                    
+                            curr_means[i] = (row_thresholds[i-1] + row_thresholds[i]) / 2.0 if i > 0 and i < self.n_centroids-1 else row_thresholds[0]-1e-6
                     row_thresholds = (curr_means[:-1] + curr_means[1:]) / 2.0
                 
-                # Calculate MSE for this initialization
                 y_hat = curr_means[curr_indices]
                 mse = np.mean((y_row - y_hat) ** 2)
-                
-                if mse < best_mse:
-                    best_mse = mse
-                    best_bin_means = curr_means.copy()
-                    best_indices = curr_indices.copy()
+                if mse < best_init_mse:
+                    best_init_mse = mse
+                    best_init_thresholds = start_thresholds.copy()
+
+            # Phase 2: Refine the best initialization (100 steps)
+            row_thresholds = best_init_thresholds.copy()
+            curr_means = np.zeros(self.n_centroids)
+            for _ in range(100):
+                curr_indices = np.digitize(y_row, row_thresholds)
+                curr_indices = np.clip(curr_indices, 0, self.n_centroids - 1)
+                for i in range(self.n_centroids):
+                    mask = (curr_indices == i)
+                    if np.any(mask):
+                        curr_means[i] = np.mean(y_row[mask])
+                    else:
+                        if i == 0: curr_means[i] = row_thresholds[0] - 1e-6
+                        elif i == self.n_centroids - 1: curr_means[i] = row_thresholds[-1] + 1e-6
+                        else: curr_means[i] = (row_thresholds[i - 1] + row_thresholds[i]) / 2.0
+                row_thresholds = (curr_means[:-1] + curr_means[1:]) / 2.0
+
+            best_bin_means = curr_means.copy()
+            best_indices = curr_indices.copy()
             
             indices[r] = best_indices
             bin_means[r] = best_bin_means
