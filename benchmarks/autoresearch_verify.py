@@ -62,19 +62,19 @@ def run_verify():
 
     # 3. Experiment: BiasedDequant (current implementation)
     bd = BiasedDequant(d=d, bit_width=bit_width, seed=42)
-    indices_bd, norms_bd, bin_means = bd.quantize(x)
-    x_hat_bd = bd.dequantize(indices_bd, norms_bd, bin_means)
+    # Update for channel-wise scaling return values
+    ret = bd.quantize(x)
+    if len(ret) == 4:
+        indices_bd, norms_bd, bin_means, channel_scales = ret
+        x_hat_bd = bd.dequantize(indices_bd, norms_bd, bin_means, channel_scales)
+    else:
+        indices_bd, norms_bd, bin_means = ret
+        x_hat_bd = bd.dequantize(indices_bd, norms_bd, bin_means)
+        
     mse_bd = np.mean((x - x_hat_bd) ** 2)
     
     # Metric: Normalized MSE (relative to TurboQuant)
-    # Goal is to be better than TurboQuant (metric < 1.0)
     metric = mse_bd / mse_tq
-    
-    # For reporting, also output absolute MSEs
-    # print(f"TQ MSE:  {mse_tq:.12f}")
-    # print(f"TYP MSE: {mse_typ:.12f}")
-    # print(f"BD MSE:  {mse_bd:.12f}")
-    
     print(f"{metric:.12f}")
 
 if __name__ == "__main__":

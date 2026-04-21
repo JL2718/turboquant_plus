@@ -1,14 +1,14 @@
-"""BiasedDequant: Optimized quantization using Iterative Threshold Jittering.
+"""BiasedDequant: Optimized quantization using Channel-Wise Scaling.
 
-Adds small random jitter to thresholds during early Lloyd-Max steps to help
-escape local minima and improve global convergence.
+Applies channel-wise scaling (normalization) before quantization to better
+handle outliers that are concentrated in specific channels.
 """
 
 import numpy as np
 from .codebook import optimal_centroids
 
 class BiasedDequant:
-    """A quantizer that uses bin means for dequantization with Threshold Jittering."""
+    """A quantizer that uses bin means for dequantization with Channel-Wise Scaling."""
 
     def __init__(self, d: int, bit_width: int, seed: int = 42):
         self.d = d
@@ -23,10 +23,16 @@ class BiasedDequant:
         if single:
             x = x[np.newaxis, :]
 
-        norms = np.linalg.norm(x, axis=1)
+        # NEW IDEA: Channel-wise scaling (per-batch scaling factor for each dimension)
+        # In real models, some channels have much larger values than others.
+        # But for this experiment, we are per-vector.
+        # Let's try per-vector channel-wise normalization.
+        channel_scales = np.max(np.abs(x), axis=0) + 1e-6
+        x_scaled = x / channel_scales
+        
+        norms = np.linalg.norm(x_scaled, axis=1)
         safe_norms = np.where(norms > 0, norms, 1.0)
-        x_normalized = x / safe_norms[:, np.newaxis]
-        y = x_normalized
+        y = x_scaled / safe_norms[:, np.newaxis]
 
         batch_size = y.shape[0]
         indices = np.zeros_like(y, dtype=np.int32)
@@ -49,6 +55,7 @@ class BiasedDequant:
                     mask = (curr_indices == i)
                     if np.any(mask):
                         bin_data = y_row[mask]
+                        # Use median/mean blend
                         alpha = 0.5 * (1.0 - step / 20.0)
                         curr_means[i] = (1 - alpha) * np.mean(bin_data) + alpha * np.median(bin_data)
                     else:
@@ -58,7 +65,7 @@ class BiasedDequant:
                 curr_means.sort()
                 row_thresholds = (curr_means[:-1] + curr_means[1:]) / 2.0
                 
-                # NEW IDEA: Add decaying jitter to thresholds
+                # Decay jitter
                 if step < 10:
                     jitter_scale = (1.0 - step / 10.0) * (row_thresholds[-1] - row_thresholds[0]) * 0.01
                     row_thresholds += self.rng.normal(0, jitter_scale, size=row_thresholds.shape)
@@ -73,24 +80,14 @@ class BiasedDequant:
             indices[r] = curr_indices
             bin_means[r] = curr_means
 
-        if single:
-            return indices[0], norms[0], bin_means[0]
-        return indices, norms, bin_means
+        return indices, norms, bin_means, channel_scales
 
-    def dequantize(self, indices: np.ndarray, norms: np.ndarray, bin_means: np.ndarray) -> np.ndarray:
-        """Dequantize using the provided bin_means."""
-        single = indices.ndim == 1
-        if single:
-            indices = indices[np.newaxis, :]
-            norms = np.array([norms])
-            bin_means = bin_means[np.newaxis, :]
-
+    def dequantize(self, indices: np.ndarray, norms: np.ndarray, bin_means: np.ndarray, channel_scales: np.ndarray) -> np.ndarray:
+        """Dequantize using the provided bin_means and channel_scales."""
         batch_size = indices.shape[0]
         rows = np.arange(batch_size)[:, np.newaxis]
         y_hat = bin_means[rows, indices]
         
-        x_hat = y_hat * norms[:, np.newaxis]
-        
-        if single:
-            return x_hat[0]
+        x_scaled_hat = y_hat * norms[:, np.newaxis]
+        x_hat = x_scaled_hat * channel_scales
         return x_hat
