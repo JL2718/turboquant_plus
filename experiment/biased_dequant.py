@@ -55,15 +55,13 @@ class BiasedDequant:
             inits.append(np.percentile(y_row, np.linspace(0, 100, self.n_centroids + 1)[1:-1]))
             inits.append(np.percentile(y_row, np.linspace(1, 99, self.n_centroids + 1)[1:-1]))
             
-            # 3. Random samples as centroids (thresholds as midpoints)
-            for s in range(40):
-                seeds = self.rng.choice(y_row, self.n_centroids, replace=False)
+            # 3. Equi-spaced quantiles as seeds for centroids
+            for p_step in np.linspace(0, 100, 40):
+                seeds = np.percentile(y_row, np.linspace(p_step, 100-p_step if 100-p_step > p_step else p_step, self.n_centroids))
                 seeds.sort()
-                # Ensure unique and strictly increasing thresholds
                 thresholds = (seeds[:-1] + seeds[1:]) / 2.0
-                if len(np.unique(thresholds)) < len(thresholds):
-                    thresholds = np.linspace(thresholds[0], thresholds[-1], len(thresholds))
-                inits.append(thresholds)
+                if len(np.unique(thresholds)) == len(thresholds):
+                    inits.append(thresholds)
             
             # 4. Gaussian-optimal (standard N(0, 1/d) assumption)
             inits.append(np.linspace(-3 * sigma, 3 * sigma, self.n_centroids + 1)[1:-1])
