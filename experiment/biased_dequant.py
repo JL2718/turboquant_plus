@@ -1,21 +1,21 @@
-"""BiasedDequant: Optimized quantization using Truncated Lloyd-Max.
+"""BiasedDequant: Optimized quantization using Density-Weighted Centroid Update.
 
-A simplified, fast implementation that uses the mean of each bin for dequantization
-and implements 'Truncated Lloyd-Max' to handle outliers gracefully.
+Uses a combination of bin mean and median during Lloyd-Max updates to
+provide better convergence in the presence of skewed data/outliers.
 """
 
 import numpy as np
 from .codebook import optimal_centroids
 
 class BiasedDequant:
-    """A quantizer that uses bin means for dequantization with minimal iterations."""
+    """A quantizer that uses bin means for dequantization with Density-Weighted Updates."""
 
     def __init__(self, d: int, bit_width: int, seed: int = 42):
         self.d = d
         self.bit_width = bit_width
         self.n_centroids = 1 << bit_width
         self.rng = np.random.default_rng(seed)
-        self.rotation = np.eye(d)  # No rotation
+        self.rotation = np.eye(d)
 
     def quantize(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Quantize and return (indices, norms, bin_means)."""
@@ -35,65 +35,36 @@ class BiasedDequant:
         for r in range(batch_size):
             y_row = y[r]
             
-            # Simple, effective initializations (only 3)
-            # 1. 0.5-99.5 Percentile linear
-            # 2. Equi-probable
-            # 3. Gaussian-optimal (midpoints)
-            sigma = 1.0 / np.sqrt(self.d)
-            gauss_centroids = optimal_centroids(self.bit_width, self.d)
-            gauss_thresholds = (gauss_centroids[:-1] + gauss_centroids[1:]) / 2.0
+            # Use trimmed percentile for robust start
+            row_thresholds = np.linspace(np.percentile(y_row, 0.5), np.percentile(y_row, 99.5), self.n_centroids + 1)[1:-1]
             
-            inits = [
-                np.linspace(np.percentile(y_row, 0.5), np.percentile(y_row, 99.5), self.n_centroids + 1)[1:-1],
-                np.percentile(y_row, np.linspace(0, 100, self.n_centroids + 1)[1:-1]),
-                gauss_thresholds
-            ]
-
-            best_init_mse = float('inf')
-            best_init_thresholds = None
-            
-            # FAST Phase 1 (only 10 steps)
-            for start_thresholds in inits:
-                row_thresholds = start_thresholds.copy()
-                curr_means = np.zeros(self.n_centroids)
-                for _ in range(10):
-                    curr_indices = np.digitize(y_row, row_thresholds)
-                    curr_indices = np.clip(curr_indices, 0, self.n_centroids - 1)
-                    for i in range(self.n_centroids):
-                        mask = (curr_indices == i)
-                        if np.any(mask):
-                            curr_means[i] = np.mean(y_row[mask])
-                        else:
-                            curr_means[i] = (row_thresholds[i-1] + row_thresholds[i]) / 2.0 if 0 < i < self.n_centroids-1 else row_thresholds[0]-1e-6
-                    curr_means.sort()
-                    row_thresholds = (curr_means[:-1] + curr_means[1:]) / 2.0
-                
-                y_hat = curr_means[curr_indices]
-                mse = np.mean((y_row - y_hat) ** 2)
-                if mse < best_init_mse:
-                    best_init_mse = mse
-                    best_init_thresholds = start_thresholds.copy()
-
-            # Phase 2: Refine the best initialization (only 20 steps)
-            row_thresholds = best_init_thresholds.copy()
             curr_means = np.zeros(self.n_centroids)
-            for _ in range(20):
+            
+            # Lloyd-Max (20 steps)
+            for step in range(20):
                 curr_indices = np.digitize(y_row, row_thresholds)
                 curr_indices = np.clip(curr_indices, 0, self.n_centroids - 1)
+                
                 for i in range(self.n_centroids):
                     mask = (curr_indices == i)
                     if np.any(mask):
-                        curr_means[i] = np.mean(y_row[mask])
+                        bin_data = y_row[mask]
+                        # NEW IDEA: Blend mean and median for centroid update
+                        # This can act as a regularizer against extreme values in early steps
+                        alpha = 0.5 * (1.0 - step / 20.0) # Move from median toward mean
+                        curr_means[i] = (1 - alpha) * np.mean(bin_data) + alpha * np.median(bin_data)
                     else:
                         if i == 0: curr_means[i] = row_thresholds[0] - 1e-6
                         elif i == self.n_centroids - 1: curr_means[i] = row_thresholds[-1] + 1e-6
-                        else: curr_means[i] = (row_thresholds[i - 1] + row_thresholds[i]) / 2.0
+                        else: curr_means[i] = (row_thresholds[i-1] + row_thresholds[i]) / 2.0
                 curr_means.sort()
                 row_thresholds = (curr_means[:-1] + curr_means[1:]) / 2.0
-
-            # Final assignment
-            curr_indices = np.digitize(y_row, row_thresholds)
-            curr_indices = np.clip(curr_indices, 0, self.n_centroids - 1)
+            
+            # Final assignment MUST use actual mean for MSE optimality
+            for i in range(self.n_centroids):
+                mask = (curr_indices == i)
+                if np.any(mask):
+                    curr_means[i] = np.mean(y_row[mask])
             
             indices[r] = curr_indices
             bin_means[r] = curr_means
