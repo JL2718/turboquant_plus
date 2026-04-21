@@ -1,14 +1,14 @@
-"""BiasedDequant: Optimized quantization using Channel-Wise Scaling.
+"""BiasedDequant: Optimized quantization using Batch-Wise Channel Scaling.
 
-Applies channel-wise scaling (normalization) before quantization to better
-handle outliers that are concentrated in specific channels.
+Applies channel-wise scaling based on the entire batch to improve storage
+efficiency and stabilize quantization against channel-wise outliers.
 """
 
 import numpy as np
 from .codebook import optimal_centroids
 
 class BiasedDequant:
-    """A quantizer that uses bin means for dequantization with Channel-Wise Scaling."""
+    """A quantizer that uses bin means for dequantization with Batch-Wise Channel Scaling."""
 
     def __init__(self, d: int, bit_width: int, seed: int = 42):
         self.d = d
@@ -17,16 +17,15 @@ class BiasedDequant:
         self.rng = np.random.default_rng(seed)
         self.rotation = np.eye(d)
 
-    def quantize(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Quantize and return (indices, norms, bin_means)."""
+    def quantize(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Quantize and return (indices, norms, bin_means, channel_scales)."""
         single = x.ndim == 1
         if single:
             x = x[np.newaxis, :]
 
-        # NEW IDEA: Channel-wise scaling (per-batch scaling factor for each dimension)
-        # In real models, some channels have much larger values than others.
-        # But for this experiment, we are per-vector.
-        # Let's try per-vector channel-wise normalization.
+        # NEW IDEA: Batch-wise channel scaling
+        # In real KV caches, specific channels have large outliers across all vectors.
+        # Scaling by the batch maximum handles this while only storing D floats per batch.
         channel_scales = np.max(np.abs(x), axis=0) + 1e-6
         x_scaled = x / channel_scales
         
@@ -55,7 +54,7 @@ class BiasedDequant:
                     mask = (curr_indices == i)
                     if np.any(mask):
                         bin_data = y_row[mask]
-                        # Use median/mean blend
+                        # Blend mean/median
                         alpha = 0.5 * (1.0 - step / 20.0)
                         curr_means[i] = (1 - alpha) * np.mean(bin_data) + alpha * np.median(bin_data)
                     else:
