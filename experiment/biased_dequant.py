@@ -67,7 +67,7 @@ class BiasedDequant:
                 curr_indices = np.zeros_like(y_row, dtype=np.int32)
                 curr_means = np.zeros(self.n_centroids)
                 
-                for _ in range(30):  # More iterations for refinement
+                for _ in range(100):  # More iterations for refinement
                     curr_indices = np.digitize(y_row, row_thresholds)
                     curr_indices = np.clip(curr_indices, 0, self.n_centroids - 1)
                     
