@@ -49,7 +49,12 @@ class BiasedDequant:
                 centroids = [self.rng.choice(pos_data)]
                 for _ in range(half - 1):
                     dists = np.min([np.abs(pos_data - c) for c in centroids], axis=0)
-                    probs = dists**2 / (np.sum(dists**2) + 1e-10)
+                    probs = dists**2
+                    probs_sum = np.sum(probs)
+                    if probs_sum > 1e-10:
+                        probs = probs / probs_sum
+                    else:
+                        probs = np.ones_like(probs) / len(probs)
                     centroids.append(self.rng.choice(pos_data, p=probs))
                 
                 c_pos = np.array(centroids)
