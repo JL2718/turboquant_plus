@@ -50,7 +50,7 @@ class BiasedDequant:
             
             # Initial thresholds might need better initialization now
             inits = [
-                np.linspace(np.min(y_row), np.max(y_row), self.n_centroids + 1)[1:-1],  # Linear in range
+                np.linspace(np.percentile(y_row, 1), np.percentile(y_row, 99), self.n_centroids + 1)[1:-1],  # Trimmed linear
                 np.percentile(y_row, np.linspace(0, 100, self.n_centroids + 1)[1:-1])  # Equi-probable
             ]
             
