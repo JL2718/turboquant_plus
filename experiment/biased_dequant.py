@@ -107,11 +107,6 @@ class BiasedDequant:
         rows = np.arange(batch_size)[:, np.newaxis]
         y_hat = bin_means[rows, indices]
         
-        # Norm correction: rescale back to unit norm
-        y_hat_norms = np.linalg.norm(y_hat, axis=1, keepdims=True)
-        y_hat_norms = np.where(y_hat_norms > 1e-10, y_hat_norms, 1.0)
-        y_hat = y_hat / y_hat_norms
-        
         # No inverse rotation
         x_hat = y_hat
         
