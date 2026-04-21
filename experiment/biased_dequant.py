@@ -35,27 +35,30 @@ class BiasedDequant:
         # Rotate normalized vectors
         y = (self.rotation @ x_normalized.T).T
 
-        # Use digitize for simple binning
-        indices = np.digitize(y, self.thresholds)
-        indices = np.clip(indices, 0, self.n_centroids - 1)
-        
-        # Calculate actual mean for each bin PER ROW to increase adaptivity
+        # Use digitize for simple binning, but calculate thresholds PER ROW
         batch_size = y.shape[0]
+        indices = np.zeros_like(y, dtype=np.int32)
         bin_means = np.zeros((batch_size, self.n_centroids))
+        
         for r in range(batch_size):
             y_row = y[r]
-            idx_row = indices[r]
+            # Adaptive thresholds for this specific row (equi-probable bins)
+            row_thresholds = np.percentile(y_row, np.linspace(0, 100, self.n_centroids + 1)[1:-1])
+            idx_row = np.digitize(y_row, row_thresholds)
+            idx_row = np.clip(idx_row, 0, self.n_centroids - 1)
+            indices[r] = idx_row
+            
             for i in range(self.n_centroids):
                 mask = (idx_row == i)
                 if np.any(mask):
                     bin_means[r, i] = np.mean(y_row[mask])
                 else:
                     if i == 0:
-                        bin_means[r, i] = self.thresholds[0] - 0.1
+                        bin_means[r, i] = row_thresholds[0] - 0.1
                     elif i == self.n_centroids - 1:
-                        bin_means[r, i] = self.thresholds[-1] + 0.1
+                        bin_means[r, i] = row_thresholds[-1] + 0.1
                     else:
-                        bin_means[r, i] = (self.thresholds[i-1] + self.thresholds[i]) / 2.0
+                        bin_means[r, i] = (row_thresholds[i-1] + row_thresholds[i]) / 2.0
 
         if single:
             return indices[0], norms[0], bin_means[0]
