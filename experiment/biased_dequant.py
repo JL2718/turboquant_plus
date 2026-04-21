@@ -49,9 +49,17 @@ class BiasedDequant:
             best_indices = None
             
             # Initial thresholds might need better initialization now
+            # 1. Trimmed linear
+            # 2. Equi-probable
+            # 3. Gaussian-optimal (standard N(0, 1/d) assumption)
+            sigma = 1.0 / np.sqrt(self.d)
+            gauss_centroids = np.linspace(-3 * sigma, 3 * sigma, self.n_centroids) # approximation
+            # Actually, use the actual codebook function if I can, but let's keep it self-contained
+            
             inits = [
                 np.linspace(np.percentile(y_row, 1), np.percentile(y_row, 99), self.n_centroids + 1)[1:-1],  # Trimmed linear
-                np.percentile(y_row, np.linspace(0, 100, self.n_centroids + 1)[1:-1])  # Equi-probable
+                np.percentile(y_row, np.linspace(0, 100, self.n_centroids + 1)[1:-1]),  # Equi-probable
+                np.linspace(-3 * sigma, 3 * sigma, self.n_centroids + 1)[1:-1] # Fixed Gaussian assumption
             ]
             
             for start_thresholds in inits:
