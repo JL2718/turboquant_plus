@@ -1,14 +1,14 @@
-"""BiasedDequant: Optimized quantization using Batch-Wise Channel Scaling.
+"""BiasedDequant: Optimized quantization using K-Means++ Initialization.
 
-Applies channel-wise scaling based on the entire batch to improve storage
-efficiency and stabilize quantization against channel-wise outliers.
+Uses the K-Means++ initialization algorithm to select initial centroids that
+are well-spread across the distribution, improving convergence.
 """
 
 import numpy as np
 from .codebook import optimal_centroids
 
 class BiasedDequant:
-    """A quantizer that uses bin means for dequantization with Batch-Wise Channel Scaling."""
+    """A quantizer that uses bin means for dequantization with K-Means++ Initialization."""
 
     def __init__(self, d: int, bit_width: int, seed: int = 42):
         self.d = d
@@ -23,9 +23,6 @@ class BiasedDequant:
         if single:
             x = x[np.newaxis, :]
 
-        # NEW IDEA: Batch-wise channel scaling
-        # In real KV caches, specific channels have large outliers across all vectors.
-        # Scaling by the batch maximum handles this while only storing D floats per batch.
         channel_scales = np.max(np.abs(x), axis=0) + 1e-6
         x_scaled = x / channel_scales
         
@@ -40,10 +37,15 @@ class BiasedDequant:
         for r in range(batch_size):
             y_row = y[r]
             
-            # Robust initialization
-            row_thresholds = np.linspace(np.percentile(y_row, 0.5), np.percentile(y_row, 99.5), self.n_centroids + 1)[1:-1]
+            # K-Means++ Initialization
+            centroids = [self.rng.choice(y_row)]
+            for _ in range(self.n_centroids - 1):
+                dists = np.min([np.abs(y_row - c) for c in centroids], axis=0)
+                probs = dists**2 / np.sum(dists**2)
+                centroids.append(self.rng.choice(y_row, p=probs))
             
-            curr_means = np.zeros(self.n_centroids)
+            curr_means = np.sort(np.array(centroids))
+            row_thresholds = (curr_means[:-1] + curr_means[1:]) / 2.0
             
             # Lloyd-Max (20 steps)
             for step in range(20):
@@ -54,7 +56,6 @@ class BiasedDequant:
                     mask = (curr_indices == i)
                     if np.any(mask):
                         bin_data = y_row[mask]
-                        # Blend mean/median
                         alpha = 0.5 * (1.0 - step / 20.0)
                         curr_means[i] = (1 - alpha) * np.mean(bin_data) + alpha * np.median(bin_data)
                     else:
@@ -64,13 +65,11 @@ class BiasedDequant:
                 curr_means.sort()
                 row_thresholds = (curr_means[:-1] + curr_means[1:]) / 2.0
                 
-                # Decay jitter
                 if step < 10:
                     jitter_scale = (1.0 - step / 10.0) * (row_thresholds[-1] - row_thresholds[0]) * 0.01
                     row_thresholds += self.rng.normal(0, jitter_scale, size=row_thresholds.shape)
                     row_thresholds.sort()
             
-            # Final assignment
             for i in range(self.n_centroids):
                 mask = (curr_indices == i)
                 if np.any(mask):
