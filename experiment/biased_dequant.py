@@ -6,7 +6,6 @@ improves accuracy over standard TurboQuant.
 
 import numpy as np
 from .rotation import random_rotation_dense
-from .codebook import optimal_centroids
 
 class BiasedDequant:
     """A quantizer that tracks the actual mean of values in each bin during quantization."""
@@ -38,9 +37,10 @@ class BiasedDequant:
         indices = np.zeros_like(y, dtype=np.int32)
         bin_means = np.zeros((batch_size, self.n_centroids))
         
-        # Pre-compute Gaussian thresholds
-        gauss_centroids = optimal_centroids(self.bit_width, self.d)
-        gauss_thresholds = (gauss_centroids[:-1] + gauss_centroids[1:]) / 2.0
+        # Initial thresholds shared for starting point
+        # After removing rotation, values might be larger/smaller
+        sigma = 1.0 / np.sqrt(self.d)
+        base_thresholds = np.linspace(-3 * sigma, 3 * sigma, self.n_centroids - 1)
 
         for r in range(batch_size):
             y_row = y[r]
@@ -52,10 +52,14 @@ class BiasedDequant:
             # 1. Trimmed linear
             # 2. Equi-probable
             # 3. Gaussian-optimal (standard N(0, 1/d) assumption)
+            sigma = 1.0 / np.sqrt(self.d)
+            gauss_centroids = np.linspace(-3 * sigma, 3 * sigma, self.n_centroids) # approximation
+            # Actually, use the actual codebook function if I can, but let's keep it self-contained
+            
             inits = [
                 np.linspace(np.percentile(y_row, 1), np.percentile(y_row, 99), self.n_centroids + 1)[1:-1],  # Trimmed linear
                 np.percentile(y_row, np.linspace(0, 100, self.n_centroids + 1)[1:-1]),  # Equi-probable
-                gauss_thresholds # Actual Gaussian-optimal
+                np.linspace(-3 * sigma, 3 * sigma, self.n_centroids + 1)[1:-1] # Fixed Gaussian assumption
             ]
             
             for start_thresholds in inits:
