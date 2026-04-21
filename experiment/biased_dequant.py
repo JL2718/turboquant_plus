@@ -93,10 +93,10 @@ class BiasedDequant:
                     best_init_mse = mse
                     best_init_thresholds = start_thresholds.copy()
 
-            # Phase 2: Refine the best initialization (100 steps)
+            # Phase 2: Refine the best initialization (200 steps)
             row_thresholds = best_init_thresholds.copy()
             curr_means = np.zeros(self.n_centroids)
-            for _ in range(100):
+            for _ in range(200):
                 curr_indices = np.digitize(y_row, row_thresholds)
                 curr_indices = np.clip(curr_indices, 0, self.n_centroids - 1)
                 for i in range(self.n_centroids):
