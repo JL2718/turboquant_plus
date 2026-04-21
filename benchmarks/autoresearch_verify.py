@@ -6,7 +6,8 @@ import os
 sys.path.insert(0, os.getcwd())
 
 from turboquant.turboquant import TurboQuantMSE
-from experiment.biased_dequant import BiasedDequant
+from experiment.biased_dequant import BiasedDequant as BiasedDequantCurrent
+from experiment.biased_dequant_vPrev import BiasedDequant as BiasedDequantPrev
 
 class Typical4BitQuant:
     """Typical 4-bit uniform quantizer (min-max scaling per vector)."""
@@ -38,7 +39,6 @@ def run_verify():
     rng = np.random.default_rng(42)
     
     # Generate test data (mixture of normals to simulate outliers/skew)
-    # Mixture of 90% N(0, 1) and 10% N(0, 5) to have some outliers
     n_samples = 200
     x = rng.standard_normal((n_samples, d))
     outliers = rng.standard_normal((n_samples, d)) * 5.0
@@ -60,22 +60,30 @@ def run_verify():
     x_hat_typ = typ.dequantize(indices_typ, min_typ, max_typ)
     mse_typ = np.mean((x - x_hat_typ) ** 2)
 
-    # 3. Experiment: BiasedDequant (current implementation)
-    bd = BiasedDequant(d=d, bit_width=bit_width, seed=42)
-    # Update for channel-wise scaling return values
-    ret = bd.quantize(x)
+    # 3. Previous Experiment: BiasedDequant (from commit bd04262)
+    bd_prev = BiasedDequantPrev(d=d, bit_width=bit_width, seed=42)
+    indices_p, norms_p, bin_means_p = bd_prev.quantize(x)
+    x_hat_p = bd_prev.dequantize(indices_p, norms_p, bin_means_p)
+    mse_prev = np.mean((x - x_hat_p) ** 2)
+
+    # 4. Current Experiment: BiasedDequant (latest iteration)
+    bd_curr = BiasedDequantCurrent(d=d, bit_width=bit_width, seed=42)
+    ret = bd_curr.quantize(x)
+    # Check for channel-wise scaling return format
     if len(ret) == 4:
-        indices_bd, norms_bd, bin_means, channel_scales = ret
-        x_hat_bd = bd.dequantize(indices_bd, norms_bd, bin_means, channel_scales)
+        indices_c, norms_c, bin_means_c, channel_scales_c = ret
+        x_hat_c = bd_curr.dequantize(indices_c, norms_c, bin_means_c, channel_scales_c)
     else:
-        indices_bd, norms_bd, bin_means = ret
-        x_hat_bd = bd.dequantize(indices_bd, norms_bd, bin_means)
-        
-    mse_bd = np.mean((x - x_hat_bd) ** 2)
+        indices_c, norms_c, bin_means_c = ret
+        x_hat_c = bd_curr.dequantize(indices_c, norms_c, bin_means_c)
+    mse_curr = np.mean((x - x_hat_c) ** 2)
     
-    # Metric: Normalized MSE (relative to TurboQuant)
-    metric = mse_bd / mse_tq
-    print(f"{metric:.12f}")
+    print(f"| Method              | Absolute MSE    | Ratio vs TQ |")
+    print(f"|---------------------|-----------------|-------------|")
+    print(f"| TurboQuant (orig)   | {mse_tq:.12f}  | 1.0000      |")
+    print(f"| Typical 4-bit       | {mse_typ:.12f}  | {mse_typ/mse_tq:.4f}      |")
+    print(f"| Previous Exp (bd04) | {mse_prev:.12f}  | {mse_prev/mse_tq:.4f}      |")
+    print(f"| Current Exp (iter51)| {mse_curr:.12f}  | {mse_curr/mse_tq:.4f}      |")
 
 if __name__ == "__main__":
     run_verify()

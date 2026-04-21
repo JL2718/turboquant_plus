@@ -21,3 +21,5 @@ iteration	commit	metric	delta	status	guard	description
 23	fad3fcd	0.185394580387	-0.000048338328	keep	skip	increase Phase 1 steps to 100
 24	5169959	0.185250767934	-0.000143812453	keep	skip	increase random inits to 100
 25	3063432	0.185250767934	0.0	discard	skip	increase Phase 2 to 500 (unchanged)
+50	-	0.177552562928	+0.024315674181	discard	skip	hessian-weighted (regressed)
+51	9c48b2d	0.150249415370	-0.002987473377	keep	skip	multi-symmetric 5 inits
