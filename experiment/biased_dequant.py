@@ -46,49 +46,50 @@ class BiasedDequant:
 
         for r in range(batch_size):
             y_row = y[r]
-            # Start with base thresholds
-            row_thresholds = base_thresholds.copy()
+            best_mse = float('inf')
+            best_bin_means = None
+            best_indices = None
             
-            # Lloyd-Max iterations (20 for full convergence)
-            for _ in range(20):
-                idx_row = np.digitize(y_row, row_thresholds)
-                idx_row = np.clip(idx_row, 0, self.n_centroids - 1)
+            # Try two different initializations for Lloyd-Max
+            inits = [
+                np.linspace(-3 * sigma, 3 * sigma, self.n_centroids - 1),  # Linear
+                np.percentile(y_row, np.linspace(0, 100, self.n_centroids + 1)[1:-1])  # Equi-probable
+            ]
+            
+            for start_thresholds in inits:
+                row_thresholds = start_thresholds.copy()
+                curr_indices = np.zeros_like(y_row, dtype=np.int32)
+                curr_means = np.zeros(self.n_centroids)
                 
-                # Update centroids (bin means)
-                current_means = np.zeros(self.n_centroids)
-                for i in range(self.n_centroids):
-                    mask = (idx_row == i)
-                    if np.any(mask):
-                        current_means[i] = np.mean(y_row[mask])
-                    else:
-                        # Fallback for empty bins: use old thresholds
-                        if i == 0:
-                            current_means[i] = row_thresholds[0] - 0.1
-                        elif i == self.n_centroids - 1:
-                            current_means[i] = row_thresholds[-1] + 0.1
+                for _ in range(10):  # 10 is enough
+                    curr_indices = np.digitize(y_row, row_thresholds)
+                    curr_indices = np.clip(curr_indices, 0, self.n_centroids - 1)
+                    
+                    for i in range(self.n_centroids):
+                        mask = (curr_indices == i)
+                        if np.any(mask):
+                            curr_means[i] = np.mean(y_row[mask])
                         else:
-                            current_means[i] = (row_thresholds[i-1] + row_thresholds[i]) / 2.0
+                            if i == 0:
+                                curr_means[i] = row_thresholds[0] - 0.1
+                            elif i == self.n_centroids - 1:
+                                curr_means[i] = row_thresholds[-1] + 0.1
+                            else:
+                                curr_means[i] = (row_thresholds[i-1] + row_thresholds[i]) / 2.0
+                    
+                    row_thresholds = (curr_means[:-1] + curr_means[1:]) / 2.0
                 
-                # Update thresholds to be halfway between centroids
-                row_thresholds = (current_means[:-1] + current_means[1:]) / 2.0
+                # Calculate MSE for this initialization
+                y_hat = curr_means[curr_indices]
+                mse = np.mean((y_row - y_hat) ** 2)
+                
+                if mse < best_mse:
+                    best_mse = mse
+                    best_bin_means = curr_means.copy()
+                    best_indices = curr_indices.copy()
             
-            # Final assignment
-            idx_row = np.digitize(y_row, row_thresholds)
-            idx_row = np.clip(idx_row, 0, self.n_centroids - 1)
-            indices[r] = idx_row
-            
-            # Final centroids for this row
-            for i in range(self.n_centroids):
-                mask = (idx_row == i)
-                if np.any(mask):
-                    bin_means[r, i] = np.mean(y_row[mask])
-                else:
-                    if i == 0:
-                        bin_means[r, i] = row_thresholds[0] - 0.1
-                    elif i == self.n_centroids - 1:
-                        bin_means[r, i] = row_thresholds[-1] + 0.1
-                    else:
-                        bin_means[r, i] = (row_thresholds[i-1] + row_thresholds[i]) / 2.0
+            indices[r] = best_indices
+            bin_means[r] = best_bin_means
 
         if single:
             return indices[0], norms[0], bin_means[0]
