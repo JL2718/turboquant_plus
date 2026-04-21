@@ -1,14 +1,14 @@
-"""BiasedDequant: Optimized quantization using Multi-Initial K-Means++.
+"""BiasedDequant: Optimized quantization using Symmetric K-Means++ Initializer.
 
-Runs multiple K-Means++ initializations and selects the best one after a few
-fast Lloyd-Max steps for deep refinement.
+Forces one K-Means++ initialization to be symmetric around zero to better
+capture the structure of symmetric activator/KV distributions.
 """
 
 import numpy as np
 from .codebook import optimal_centroids
 
 class BiasedDequant:
-    """A quantizer that uses bin means for dequantization with Multi-Initial K-Means++."""
+    """A quantizer that uses bin means for dequantization with Symmetric Initializer."""
 
     def __init__(self, d: int, bit_width: int, seed: int = 42):
         self.d = d
@@ -40,16 +40,32 @@ class BiasedDequant:
             best_init_mse = float('inf')
             best_init_means = None
             
-            # NEW IDEA: 3 independent K-Means++ attempts
-            for _ in range(3):
-                centroids = [self.rng.choice(y_row)]
-                for _ in range(self.n_centroids - 1):
-                    dists = np.min([np.abs(y_row - c) for c in centroids], axis=0)
-                    probs = dists**2 / (np.sum(dists**2) + 1e-10)
-                    centroids.append(self.rng.choice(y_row, p=probs))
+            # Initializations: 2 standard K-Means++, 1 Symmetric K-Means++
+            for attempt in range(3):
+                if attempt < 2:
+                    # Standard K-Means++
+                    centroids = [self.rng.choice(y_row)]
+                    for _ in range(self.n_centroids - 1):
+                        dists = np.min([np.abs(y_row - c) for c in centroids], axis=0)
+                        probs = dists**2 / (np.sum(dists**2) + 1e-10)
+                        centroids.append(self.rng.choice(y_row, p=probs))
+                else:
+                    # NEW IDEA: Symmetric K-Means++
+                    # Choose half centroids on positive side, mirror to negative
+                    half = self.n_centroids // 2
+                    pos_data = y_row[y_row > 0]
+                    if len(pos_data) < half: pos_data = np.abs(y_row) # Fallback
+                    
+                    centroids = [self.rng.choice(pos_data)]
+                    for _ in range(half - 1):
+                        dists = np.min([np.abs(pos_data - c) for c in centroids], axis=0)
+                        probs = dists**2 / (np.sum(dists**2) + 1e-10)
+                        centroids.append(self.rng.choice(pos_data, p=probs))
+                    
+                    c_pos = np.array(centroids)
+                    centroids = np.concatenate([-c_pos, c_pos])
                 
                 curr_means = np.sort(np.array(centroids))
-                # Fast eval (5 steps)
                 for _ in range(5):
                     row_thresholds = (curr_means[:-1] + curr_means[1:]) / 2.0
                     curr_indices = np.digitize(y_row, row_thresholds)
@@ -65,7 +81,6 @@ class BiasedDequant:
                     best_init_means = curr_means.copy()
 
             curr_means = best_init_means
-            # Deep Refinement (20 steps)
             for step in range(20):
                 row_thresholds = (curr_means[:-1] + curr_means[1:]) / 2.0
                 curr_indices = np.digitize(y_row, row_thresholds)
@@ -78,7 +93,6 @@ class BiasedDequant:
                         curr_means[i] = (1 - alpha) * np.mean(bin_data) + alpha * np.median(bin_data)
                 curr_means.sort()
             
-            # Final mean assignment
             for i in range(self.n_centroids):
                 mask = (curr_indices == i)
                 if np.any(mask):
