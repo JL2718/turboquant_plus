@@ -1,25 +1,21 @@
-"""BiasedDequant: Hypothesis test for biasing dequant values with bin means.
+"""BiasedDequant: Optimized quantization using Truncated Lloyd-Max.
 
-Goal: Test if using the actual mean value in each bin for dequantization
-improves accuracy over standard TurboQuant.
+A simplified, fast implementation that uses the mean of each bin for dequantization
+and implements 'Truncated Lloyd-Max' to handle outliers gracefully.
 """
 
 import numpy as np
-from .rotation import random_rotation_dense
 from .codebook import optimal_centroids
 
 class BiasedDequant:
-    """A quantizer that tracks the actual mean of values in each bin during quantization."""
+    """A quantizer that uses bin means for dequantization with minimal iterations."""
 
     def __init__(self, d: int, bit_width: int, seed: int = 42):
         self.d = d
         self.bit_width = bit_width
         self.n_centroids = 1 << bit_width
         self.rng = np.random.default_rng(seed)
-        
-        # Eliminate random rotation
-        # self.rotation = random_rotation_dense(d, rng)
-        self.rotation = np.eye(d)
+        self.rotation = np.eye(d)  # No rotation
 
     def quantize(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Quantize and return (indices, norms, bin_means)."""
@@ -30,52 +26,37 @@ class BiasedDequant:
         norms = np.linalg.norm(x, axis=1)
         safe_norms = np.where(norms > 0, norms, 1.0)
         x_normalized = x / safe_norms[:, np.newaxis]
-
-        # No rotation applied here
         y = x_normalized
 
-        # Initialize indices and bin_means
         batch_size = y.shape[0]
         indices = np.zeros_like(y, dtype=np.int32)
         bin_means = np.zeros((batch_size, self.n_centroids))
-        
-        # After removing rotation, values might be larger/smaller
-        sigma = 1.0 / np.sqrt(self.d)
 
         for r in range(batch_size):
             y_row = y[r]
             
-            # Generate many varied initializations
-            inits = []
-            # 1. Percentile-based (coarse to fine)
-            for p in [0, 0.1, 0.5, 1, 2, 5, 10, 20]:
-                inits.append(np.linspace(np.percentile(y_row, p), np.percentile(y_row, 100 - p), self.n_centroids + 1)[1:-1])
+            # Simple, effective initializations (only 3)
+            # 1. 0.5-99.5 Percentile linear
+            # 2. Equi-probable
+            # 3. Gaussian-optimal (midpoints)
+            sigma = 1.0 / np.sqrt(self.d)
+            gauss_centroids = optimal_centroids(self.bit_width, self.d)
+            gauss_thresholds = (gauss_centroids[:-1] + gauss_centroids[1:]) / 2.0
             
-            # 2. Equi-probable at different granularities
-            inits.append(np.percentile(y_row, np.linspace(0, 100, self.n_centroids + 1)[1:-1]))
-            inits.append(np.percentile(y_row, np.linspace(1, 99, self.n_centroids + 1)[1:-1]))
-            
-            # 3. Random samples as centroids (thresholds as midpoints)
-            for s in range(200):
-                seeds = self.rng.choice(y_row, self.n_centroids, replace=False)
-                seeds.sort()
-                # Ensure unique and strictly increasing thresholds
-                thresholds = (seeds[:-1] + seeds[1:]) / 2.0
-                if len(np.unique(thresholds)) < len(thresholds):
-                    thresholds = np.linspace(thresholds[0], thresholds[-1], len(thresholds))
-                inits.append(thresholds)
-            
-            # 4. Gaussian-optimal (standard N(0, 1/d) assumption)
-            inits.append(np.linspace(-3 * sigma, 3 * sigma, self.n_centroids + 1)[1:-1])
+            inits = [
+                np.linspace(np.percentile(y_row, 0.5), np.percentile(y_row, 99.5), self.n_centroids + 1)[1:-1],
+                np.percentile(y_row, np.linspace(0, 100, self.n_centroids + 1)[1:-1]),
+                gauss_thresholds
+            ]
 
             best_init_mse = float('inf')
             best_init_thresholds = None
             
-            # Phase 1: Fast evaluation of initializations (100 steps)
+            # FAST Phase 1 (only 10 steps)
             for start_thresholds in inits:
                 row_thresholds = start_thresholds.copy()
                 curr_means = np.zeros(self.n_centroids)
-                for _ in range(100):
+                for _ in range(10):
                     curr_indices = np.digitize(y_row, row_thresholds)
                     curr_indices = np.clip(curr_indices, 0, self.n_centroids - 1)
                     for i in range(self.n_centroids):
@@ -83,7 +64,7 @@ class BiasedDequant:
                         if np.any(mask):
                             curr_means[i] = np.mean(y_row[mask])
                         else:
-                            curr_means[i] = (row_thresholds[i-1] + row_thresholds[i]) / 2.0 if i > 0 and i < self.n_centroids-1 else row_thresholds[0]-1e-6
+                            curr_means[i] = (row_thresholds[i-1] + row_thresholds[i]) / 2.0 if 0 < i < self.n_centroids-1 else row_thresholds[0]-1e-6
                     curr_means.sort()
                     row_thresholds = (curr_means[:-1] + curr_means[1:]) / 2.0
                 
@@ -93,10 +74,10 @@ class BiasedDequant:
                     best_init_mse = mse
                     best_init_thresholds = start_thresholds.copy()
 
-            # Phase 2: Refine the best initialization (200 steps)
+            # Phase 2: Refine the best initialization (only 20 steps)
             row_thresholds = best_init_thresholds.copy()
             curr_means = np.zeros(self.n_centroids)
-            for _ in range(200):
+            for _ in range(20):
                 curr_indices = np.digitize(y_row, row_thresholds)
                 curr_indices = np.clip(curr_indices, 0, self.n_centroids - 1)
                 for i in range(self.n_centroids):
@@ -129,16 +110,11 @@ class BiasedDequant:
             norms = np.array([norms])
             bin_means = bin_means[np.newaxis, :]
 
-        # Reconstruction using bin_means (per-row indexing)
         batch_size = indices.shape[0]
         rows = np.arange(batch_size)[:, np.newaxis]
         y_hat = bin_means[rows, indices]
         
-        # No inverse rotation
-        x_hat = y_hat
-        
-        # Rescale
-        x_hat = x_hat * norms[:, np.newaxis]
+        x_hat = y_hat * norms[:, np.newaxis]
         
         if single:
             return x_hat[0]

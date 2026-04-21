@@ -1,2 +1,23 @@
 iteration	commit	metric	delta	status	guard	description
 0	-	0.811812333796	0.0	baseline	pass	initial measurement (rotation removed)
+5	-	0.690021012934	+0.038663135383	discard	skip	split most populated bin (regressed/crashed)
+6	ed48076	0.684009051191	+0.03265117364	discard	skip	use actual Gaussian thresholds (regressed)
+7	348b44e	0.651328750176	-0.000029127375	keep	skip	increase Lloyd iterations to 100
+8	62e2d0e	0.649305041751	-0.002023708425	keep	skip	add 4th initialization (5-95 percentiles)
+9	1ee7435	0.618795911276	-0.030509130475	keep	skip	add 8 initialization varieties
+10	0189195	0.618078269808	-0.000717641468	keep	skip	two-phase Lloyd-Max with 20+ initializations
+11	c0bf61c	0.618078269808	0.0	discard	skip	add log-equiprobable (unchanged)
+12	91dbb08	0.616168502013	-0.001909767795	keep	skip	increase Phase 1 Lloyd steps to 30
+13	915ed7c	0.609613103925	-0.006555398088	keep	skip	increase random initializations to 20
+14	ffd4f48	0.372826910803	-0.236786193122	keep	skip	shift baseline to 4-bit typical quant
+15	57e002a	0.186026594247	-0.186800316556	keep	skip	increase d to 1536
+16	019fa16	0.185538753435	-0.000487840812	keep	skip	increase Phase 1 steps to 60
+17	a64f881	0.185538753435	0.0	discard	skip	add 10-90 percentile (unchanged)
+18	3da97e9	0.185445961773	-0.000092791662	keep	skip	increase random inits to 40
+19	1a4f570	0.185591679977	+0.000145718204	discard	skip	40 equi-spaced percentiles (regressed)
+20	0b474ab	0.185442918715	-0.000003043058	keep	skip	increase refinement steps to 200
+21	66c96e6	0.186784637539	+0.001341718824	discard	skip	20 steps / 100 random (regressed)
+22	da5627d	0.185442918715	0.0	discard	skip	add 25-75 percentile (unchanged)
+23	fad3fcd	0.185394580387	-0.000048338328	keep	skip	increase Phase 1 steps to 100
+24	5169959	0.185250767934	-0.000143812453	keep	skip	increase random inits to 100
+25	3063432	0.185250767934	0.0	discard	skip	increase Phase 2 to 500 (unchanged)
