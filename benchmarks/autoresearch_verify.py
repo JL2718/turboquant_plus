@@ -33,7 +33,7 @@ class Typical4BitQuant:
         return x_hat
 
 def run_verify():
-    d = 128
+    d = 1536
     bit_width = 4  # Use 4-bit as typical standard
     rng = np.random.default_rng(42)
     
