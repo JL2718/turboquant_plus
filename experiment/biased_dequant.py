@@ -107,6 +107,12 @@ class BiasedDequant:
         rows = np.arange(batch_size)[:, np.newaxis]
         y_hat = bin_means[rows, indices]
         
+        # Norm correction: rescale each row back to unit norm
+        # This can sometimes reduce MSE for biased quantizers.
+        y_hat_norms = np.linalg.norm(y_hat, axis=1)
+        safe_y_hat_norms = np.where(y_hat_norms > 0, y_hat_norms, 1.0)
+        y_hat = y_hat / safe_y_hat_norms[:, np.newaxis]
+        
         # Inverse rotation
         x_hat = (self.rotation.T @ y_hat.T).T
         
