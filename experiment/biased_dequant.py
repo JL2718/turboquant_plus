@@ -48,7 +48,7 @@ class BiasedDequant:
             # Generate many varied initializations
             inits = []
             # 1. Percentile-based (coarse to fine)
-            for p in [0, 0.1, 0.5, 1, 2, 5, 10, 20]:
+            for p in [0, 0.1, 0.5, 1, 2, 5, 10, 20, 25]:
                 inits.append(np.linspace(np.percentile(y_row, p), np.percentile(y_row, 100 - p), self.n_centroids + 1)[1:-1])
             
             # 2. Equi-probable at different granularities
