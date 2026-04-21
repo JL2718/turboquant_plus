@@ -51,6 +51,9 @@ class BiasedDequant:
             for p in [0, 0.1, 0.5, 1, 2, 5, 10, 20]:
                 inits.append(np.linspace(np.percentile(y_row, p), np.percentile(y_row, 100 - p), self.n_centroids + 1)[1:-1])
             
+            # 1b. Extra percentile for more coverage
+            inits.append(np.linspace(np.percentile(y_row, 10), np.percentile(y_row, 90), self.n_centroids + 1)[1:-1])
+            
             # 2. Equi-probable at different granularities
             inits.append(np.percentile(y_row, np.linspace(0, 100, self.n_centroids + 1)[1:-1]))
             inits.append(np.percentile(y_row, np.linspace(1, 99, self.n_centroids + 1)[1:-1]))
