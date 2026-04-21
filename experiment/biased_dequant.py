@@ -15,12 +15,9 @@ class BiasedDequant:
         self.bit_width = bit_width
         self.n_centroids = 1 << bit_width
         
-        rng = np.random.default_rng(seed)
-        self.rotation = random_rotation_dense(d, rng)
-        
-        # Scale for N(0, 1/d) distribution
-        sigma = 1.0 / np.sqrt(d)
-        self.thresholds = np.linspace(-3 * sigma, 3 * sigma, self.n_centroids - 1)
+        # Eliminate random rotation
+        # self.rotation = random_rotation_dense(d, rng)
+        self.rotation = np.eye(d)
 
     def quantize(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Quantize and return (indices, norms, bin_means)."""
@@ -32,8 +29,8 @@ class BiasedDequant:
         safe_norms = np.where(norms > 0, norms, 1.0)
         x_normalized = x / safe_norms[:, np.newaxis]
 
-        # Rotate normalized vectors
-        y = (self.rotation @ x_normalized.T).T
+        # No rotation applied here
+        y = x_normalized
 
         # Initialize indices and bin_means
         batch_size = y.shape[0]
@@ -41,6 +38,7 @@ class BiasedDequant:
         bin_means = np.zeros((batch_size, self.n_centroids))
         
         # Initial thresholds shared for starting point
+        # After removing rotation, values might be larger/smaller
         sigma = 1.0 / np.sqrt(self.d)
         base_thresholds = np.linspace(-3 * sigma, 3 * sigma, self.n_centroids - 1)
 
@@ -50,9 +48,9 @@ class BiasedDequant:
             best_bin_means = None
             best_indices = None
             
-            # Try two different initializations for Lloyd-Max
+            # Initial thresholds might need better initialization now
             inits = [
-                np.linspace(-3 * sigma, 3 * sigma, self.n_centroids - 1),  # Linear
+                np.linspace(np.min(y_row), np.max(y_row), self.n_centroids + 1)[1:-1],  # Linear in range
                 np.percentile(y_row, np.linspace(0, 100, self.n_centroids + 1)[1:-1])  # Equi-probable
             ]
             
@@ -70,10 +68,11 @@ class BiasedDequant:
                         if np.any(mask):
                             curr_means[i] = np.mean(y_row[mask])
                         else:
+                            # Handle empty bins better
                             if i == 0:
-                                curr_means[i] = row_thresholds[0] - 0.1
+                                curr_means[i] = row_thresholds[0] - 1e-6
                             elif i == self.n_centroids - 1:
-                                curr_means[i] = row_thresholds[-1] + 0.1
+                                curr_means[i] = row_thresholds[-1] + 1e-6
                             else:
                                 curr_means[i] = (row_thresholds[i-1] + row_thresholds[i]) / 2.0
                     
@@ -108,8 +107,8 @@ class BiasedDequant:
         rows = np.arange(batch_size)[:, np.newaxis]
         y_hat = bin_means[rows, indices]
         
-        # Inverse rotation
-        x_hat = (self.rotation.T @ y_hat.T).T
+        # No inverse rotation
+        x_hat = y_hat
         
         # Rescale
         x_hat = x_hat * norms[:, np.newaxis]

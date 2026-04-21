@@ -1,14 +1,2 @@
 iteration	commit	metric	delta	status	guard	description
-0	-	0.000576792910	0.0	baseline	pass	initial measurement
-1	0b47950	0.000913163663	0.000336370753	discard	skip	Increase sigma multiplier from 3.0 to 4.0
-2	da3b21d	0.002173447691	0.001596654781	discard	skip	Use Gaussian CDF-based thresholds
-3	8c8a288	0.000831526614	0.000254733704	discard	skip	Reduce sigma multiplier from 3.0 to 2.0
-4	a9c80c2	0.002516997743	0.001940204833	discard	skip	Use adaptive percentile-based thresholds
-5	72e048b	0.000542083310	-0.000034709600	keep	skip	Use per-row bin_means for higher adaptivity
-6	5dac5ae	0.002525984573	0.001983901263	discard	skip	Use per-row adaptive percentile thresholds
-7	69cd80c	0.000397949283	-0.000144134027	keep	skip	Use per-row Lloyd-Max optimization
-8	aec59a0	0.000359418939	-0.000038530344	keep	skip	Increase Lloyd-Max iterations to 5
-9	7787c74	0.000363788455	0.000004369516	discard	skip	Add per-row norm correction
-10	08f76e3	0.000346405951	-0.000013012988	keep	skip	Increase Lloyd-Max iterations to 10
-11	5f22dc1	0.000344181848	-0.000002224103	keep	skip	Increase Lloyd-Max iterations to 20
-12	e525c0b	0.000182758472	-0.000161423376	keep	skip	Use multiple Lloyd-Max initializations
+0	-	0.811812333796	0.0	baseline	pass	initial measurement (rotation removed)
