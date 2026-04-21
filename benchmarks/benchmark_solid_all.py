@@ -3,6 +3,7 @@ import sys
 import os
 import torch
 import time
+from typing import Optional, List
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 # Add project root to path
@@ -15,6 +16,9 @@ from experiment.layers.lloyd_max import LloydMaxLayer
 from experiment.layers.channel_scale import ChannelScaleLayer
 from experiment.layers.qjl import QJLLayer
 from experiment.pipelines.pipeline import QuantizationPipeline, TwoStagePipeline
+from experiment.rotation import random_rotation_fast, apply_fast_rotation_batch
+from experiment.core.types import NormalizedVector, RotatedVector, BaseData
+from experiment.core.interfaces import ILayer
 
 MODEL_NAME = "Qwen/Qwen2.5-0.5B"
 
@@ -36,17 +40,35 @@ class Typical4BitQuant:
         range_vals = max_vals - min_vals
         x_hat = indices.astype(np.float32) / (self.n_levels - 1) * range_vals + min_vals
         return x_hat
+    def get_bpw(self, d, batch_size):
+        return self.bit_width + 64/d
+
+# --- New SOLID Layers ---
+class FastRotateLayer(ILayer[NormalizedVector, RotatedVector]):
+    def __init__(self, d: int, seed: int = 42):
+        self.d = d
+        rng = np.random.default_rng(seed)
+        self.s1, self.s2, self.padded_d = random_rotation_fast(d, rng)
+    def forward(self, x: NormalizedVector) -> RotatedVector:
+        rotated_data = apply_fast_rotation_batch(x.data, self.s1, self.s2, self.padded_d)
+        return RotatedVector(data=rotated_data, rotation_matrix=None)
+    def backward(self, y: RotatedVector, trace: Optional[List[BaseData]] = None) -> NormalizedVector:
+        batch, d_p = y.data.shape[0], self.padded_d
+        orig = np.zeros((batch, d_p))
+        orig[:, :self.d] = y.data
+        orig *= self.s2[np.newaxis, :]
+        n = d_p
+        h = 1
+        while h < n:
+            reshaped = orig.reshape(batch, n // (h * 2), 2, h)
+            a, b = reshaped[:, :, 0, :].copy(), reshaped[:, :, 1, :].copy()
+            reshaped[:, :, 0, :], reshaped[:, :, 1, :] = a + b, a - b
+            orig, h = reshaped.reshape(batch, n), h * 2
+        orig /= np.sqrt(n)
+        orig *= self.s1[np.newaxis, :]
+        return NormalizedVector(data=orig[:, :self.d], norms=None)
 
 # --- Utility Functions ---
-def softmax(x):
-    e = np.exp(x - np.max(x, axis=-1, keepdims=True))
-    return e / np.sum(e, axis=-1, keepdims=True)
-
-def kl_divergence(p, q):
-    p = np.clip(p, 1e-10, 1.0)
-    q = np.clip(q, 1e-10, 1.0)
-    return np.sum(p * np.log(p / q), axis=-1)
-
 def get_real_k_cache():
     print(f"Loading {MODEL_NAME} for real data extraction...")
     tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME, trust_remote_code=True)
@@ -57,115 +79,78 @@ def get_real_k_cache():
         outputs = model(**inputs, use_cache=True)
     past_kv = outputs.past_key_values
     k_layers = [layer[0].squeeze(0).numpy().astype(np.float32) for layer in past_kv]
-    return k_layers[0] # Return first layer
+    return k_layers[0]
 
-# --- Pipeline Definitions ---
 def get_pipelines(d, bit_width):
-    # 1. TurboQuant (Algorithm 2) - SOLID Equivalence
-    tq_stage1 = QuantizationPipeline([
-        NormalizeLayer(),
-        RotateLayer(d=d, seed=42),
-        FixedGaussianLayer(d=d, bit_width=bit_width - 1)
-    ])
-    tq_stage2 = QuantizationPipeline([
-        QJLLayer(d=d, seed=42 + 1000)
-    ])
-    tq_pipeline = TwoStagePipeline(tq_stage1, tq_stage2)
+    # 1. TurboQuant (Alg 2)
+    tq_stage1 = QuantizationPipeline([NormalizeLayer(), RotateLayer(d=d, seed=42), FixedGaussianLayer(d=d, bit_width=bit_width-1)])
+    tq_stage2 = QuantizationPipeline([QJLLayer(d=d, seed=42+1000)])
+    tq_pipe = TwoStagePipeline(tq_stage1, tq_stage2)
 
-    # 2. Iteration 51 (Advanced No-Rotation)
-    iter51_pipeline = QuantizationPipeline([
-        ChannelScaleLayer(),
-        NormalizeLayer(),
-        LloydMaxLayer(bit_width=bit_width, n_inits=5, n_refine=20, seed=42)
-    ])
+    # 2. PolarQuant (Alg 1)
+    pq_pipe = QuantizationPipeline([NormalizeLayer(), RotateLayer(d=d, seed=42), FixedGaussianLayer(d=d, bit_width=bit_width)])
 
-    # 3. Iteration 51 + Rotation (Hybrid Experiment)
-    hybrid_pipeline = QuantizationPipeline([
-        ChannelScaleLayer(),
-        NormalizeLayer(),
-        RotateLayer(d=d, seed=42),
-        LloydMaxLayer(bit_width=bit_width, n_inits=5, n_refine=20, seed=42)
-    ])
+    # 3. Iteration 51 (NoRot)
+    iter51_pipe = QuantizationPipeline([ChannelScaleLayer(), NormalizeLayer(), LloydMaxLayer(bit_width=bit_width, n_inits=5, n_refine=20, seed=42)])
 
-    return {
-        "TurboQuant (SOLID)": tq_pipeline,
-        "Iter 51 (NoRot)": iter51_pipeline,
-        "Iter 51 (Hybrid Rot)": hybrid_pipeline
-    }
+    # 4. Rotor-style
+    rotor_pipe = QuantizationPipeline([NormalizeLayer(), FastRotateLayer(d=d, seed=42), LloydMaxLayer(bit_width=bit_width, n_inits=5, n_refine=20, seed=42)])
 
+    return {"TurboQuant (Alg 2)": tq_pipe, "PolarQuant (Alg 1)": pq_pipe, "Iter 51 (NoRot)": iter51_pipe, "Rotor-style (FastRot)": rotor_pipe}
+
+def calculate_pipeline_bpw(name, d, batch_size, bit_width):
+    if "TurboQuant" in name: return bit_width + 64/d
+    elif "Iter 51" in name: return bit_width + 32/d + 32/batch_size
+    elif "PolarQuant" in name or "Rotor" in name: return bit_width + 32/d
+    else: return bit_width
+
+# --- Main Benchmark ---
 def run_benchmarks():
-    d = 1536 # Larger dimension for synthetic
-    bit_width = 4
+    d, bit_width = 1536, 4
     rng = np.random.default_rng(42)
     
-    # --- SYNTHETIC DATA ---
-    print("\n" + "="*80)
-    print("PHASE 1: SYNTHETIC HEAVY-TAILED DATA")
-    print("="*80)
+    # 1. SYNTHETIC
+    print("\n" + "="*95)
+    print(f"{'PHASE 1: SYNTHETIC DATA (d='+str(d)+')':<40} | {'MSE':<12} | {'BPW':<8}")
+    print("="*95)
     n_samples = 200
     x_syn = rng.standard_normal((n_samples, d))
     outliers = rng.standard_normal((n_samples, d)) * 10.0
     mask = rng.choice([0, 1], size=(n_samples, d), p=[0.95, 0.05])
-    x_syn = x_syn * (1 - mask) + outliers * mask
-    x_syn = x_syn / np.linalg.norm(x_syn, axis=1, keepdims=True)
+    x_syn = (x_syn * (1 - mask) + outliers * mask)
+    x_syn /= np.linalg.norm(x_syn, axis=1, keepdims=True)
+
+    typ = Typical4BitQuant(bit_width=bit_width)
+    idx, mn, mx = typ.quantize(x_syn)
+    mse_typ = np.mean((x_syn - typ.dequantize(idx, mn, mx))**2)
+    print(f"{'Typical 4-bit Uniform':<40} | {mse_typ:.10f} | {typ.get_bpw(d, n_samples):.4f}")
 
     pipelines = get_pipelines(d, bit_width)
-    typ_quant = Typical4BitQuant(bit_width=bit_width)
-
-    # Typical Uniform Baseline
-    idx, mn, mx = typ_quant.quantize(x_syn)
-    mse_typ = np.mean((x_syn - typ_quant.dequantize(idx, mn, mx))**2)
-    print(f"{'Typical 4-bit Uniform':<25} | MSE: {mse_typ:.10f}")
-
     for name, pipe in pipelines.items():
         res = pipe.run_full_cycle(x_syn)
-        print(f"{name:<25} | MSE: {res['mse']:.10f}")
+        bpw = calculate_pipeline_bpw(name, d, n_samples, bit_width)
+        print(f"{name:<40} | {res['mse']:.10f} | {bpw:.4f}")
 
-    # --- REAL MODEL DATA ---
-    print("\n" + "="*80)
-    print("PHASE 2: REAL MODEL K-CACHE DATA")
-    print("="*80)
-    k_real = get_real_k_cache() # (heads, seq, dim)
+    # 2. REAL MODEL
+    print("\n" + "="*95)
+    print(f"{'PHASE 2: REAL QWEN2.5 K-CACHE':<40} | {'MSE':<12} | {'BPW':<8}")
+    print("="*95)
+    k_real = get_real_k_cache() 
     num_heads, seq_len, head_dim = k_real.shape
-    x_real = k_real.reshape(-1, head_dim)
-    x_real = x_real / (np.linalg.norm(x_real, axis=1, keepdims=True) + 1e-10)
+    x_real = k_real.reshape(-1, head_dim).astype(np.float32)
+    x_real /= (np.linalg.norm(x_real, axis=1, keepdims=True) + 1e-10)
+    batch_real = x_real.shape[0]
+
+    typ_real = Typical4BitQuant(bit_width=bit_width)
+    idx, mn, mx = typ_real.quantize(x_real)
+    mse_typ_real = np.mean((x_real - typ_real.dequantize(idx, mn, mx))**2)
+    print(f"{'Typical 4-bit Uniform':<40} | {mse_typ_real:.10f} | {typ_real.get_bpw(head_dim, batch_real):.4f}")
 
     pipelines_real = get_pipelines(head_dim, bit_width)
-    typ_quant_real = Typical4BitQuant(bit_width=bit_width)
-
-    # Typical Uniform Baseline
-    idx, mn, mx = typ_quant_real.quantize(x_real)
-    mse_typ_real = np.mean((x_real - typ_quant_real.dequantize(idx, mn, mx))**2)
-    print(f"{'Typical 4-bit Uniform':<25} | MSE: {mse_typ_real:.10f}")
-
     for name, pipe in pipelines_real.items():
         res = pipe.run_full_cycle(x_real)
-        print(f"{name:<25} | MSE: {res['mse']:.10f}")
-
-    # --- ATTENTION SCORE PRESERVATION ---
-    print("\n" + "="*80)
-    print("PHASE 3: ATTENTION & INNER PRODUCT PRESERVATION")
-    print("="*80)
-    # Use real queries for attention test
-    Q = rng.standard_normal((num_heads, head_dim)).astype(np.float32)
-    Q = Q / (np.linalg.norm(Q, axis=1, keepdims=True) + 1e-10)
-    
-    K_ref = x_real.reshape(num_heads, seq_len, head_dim)
-    true_scores = np.einsum('hd,hsd->hs', Q, K_ref) / np.sqrt(head_dim)
-    true_attn = softmax(true_scores)
-
-    for name, pipe in pipelines_real.items():
-        compressed = pipe.quantize(x_real)
-        recon = pipe.dequantize(compressed)
-        K_hat = recon.reshape(num_heads, seq_len, head_dim)
-        
-        comp_scores = np.einsum('hd,hsd->hs', Q, K_hat) / np.sqrt(head_dim)
-        comp_attn = softmax(comp_scores)
-        
-        ip_mae = np.mean(np.abs(true_scores - comp_scores))
-        attn_kl = np.mean(kl_divergence(true_attn, comp_attn))
-        
-        print(f"{name:<25} | IP MAE: {ip_mae:.6f} | Attn KL: {attn_kl:.8f}")
+        bpw = calculate_pipeline_bpw(name, head_dim, batch_real, bit_width)
+        print(f"{name:<40} | {res['mse']:.10f} | {bpw:.4f}")
 
 if __name__ == "__main__":
     run_benchmarks()
