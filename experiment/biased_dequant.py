@@ -6,6 +6,7 @@ improves accuracy over standard TurboQuant.
 
 import numpy as np
 from .rotation import random_rotation_dense
+from .codebook import optimal_centroids
 
 class BiasedDequant:
     """A quantizer that tracks the actual mean of values in each bin during quantization."""
@@ -14,6 +15,7 @@ class BiasedDequant:
         self.d = d
         self.bit_width = bit_width
         self.n_centroids = 1 << bit_width
+        self.rng = np.random.default_rng(seed)
         
         # Eliminate random rotation
         # self.rotation = random_rotation_dense(d, rng)
@@ -37,19 +39,12 @@ class BiasedDequant:
         indices = np.zeros_like(y, dtype=np.int32)
         bin_means = np.zeros((batch_size, self.n_centroids))
         
-        # Initial thresholds shared for starting point
         # After removing rotation, values might be larger/smaller
         sigma = 1.0 / np.sqrt(self.d)
-        base_thresholds = np.linspace(-3 * sigma, 3 * sigma, self.n_centroids - 1)
 
         for r in range(batch_size):
             y_row = y[r]
-            best_mse = float('inf')
-            best_bin_means = None
-            best_indices = None
             
-            # Initial thresholds might need better initialization now
-            # Initial thresholds might need better initialization now
             # Generate many varied initializations
             inits = []
             # 1. Percentile-based (coarse to fine)
@@ -60,14 +55,27 @@ class BiasedDequant:
             inits.append(np.percentile(y_row, np.linspace(0, 100, self.n_centroids + 1)[1:-1]))
             inits.append(np.percentile(y_row, np.linspace(1, 99, self.n_centroids + 1)[1:-1]))
             
+            # 2b. Log-Equiprobable (symmetric)
+            y_abs = np.abs(y_row)
+            y_abs = y_abs[y_abs > 1e-10]
+            if len(y_abs) > 0:
+                log_p = np.percentile(np.log(y_abs), np.linspace(0, 100, self.n_centroids // 2 + 1))
+                log_thresholds = np.exp(log_p[1:-1])
+                combined = np.sort(np.concatenate([-log_thresholds, [0], log_thresholds]))
+                if len(combined) == self.n_centroids - 1:
+                    inits.append(combined)
+            
             # 3. Random samples as centroids (thresholds as midpoints)
             for s in range(5):
-                seeds = rng.choice(y_row, self.n_centroids, replace=False)
+                seeds = self.rng.choice(y_row, self.n_centroids, replace=False)
                 seeds.sort()
-                inits.append((seeds[:-1] + seeds[1:]) / 2.0)
+                # Ensure unique and strictly increasing thresholds
+                thresholds = (seeds[:-1] + seeds[1:]) / 2.0
+                if len(np.unique(thresholds)) < len(thresholds):
+                    thresholds = np.linspace(thresholds[0], thresholds[-1], len(thresholds))
+                inits.append(thresholds)
             
             # 4. Gaussian-optimal (standard N(0, 1/d) assumption)
-            sigma = 1.0 / np.sqrt(self.d)
             inits.append(np.linspace(-3 * sigma, 3 * sigma, self.n_centroids + 1)[1:-1])
 
             best_init_mse = float('inf')
@@ -76,16 +84,17 @@ class BiasedDequant:
             # Phase 1: Fast evaluation of initializations (10 steps)
             for start_thresholds in inits:
                 row_thresholds = start_thresholds.copy()
+                curr_means = np.zeros(self.n_centroids)
                 for _ in range(10):
                     curr_indices = np.digitize(y_row, row_thresholds)
                     curr_indices = np.clip(curr_indices, 0, self.n_centroids - 1)
-                    curr_means = np.zeros(self.n_centroids)
                     for i in range(self.n_centroids):
                         mask = (curr_indices == i)
                         if np.any(mask):
                             curr_means[i] = np.mean(y_row[mask])
                         else:
                             curr_means[i] = (row_thresholds[i-1] + row_thresholds[i]) / 2.0 if i > 0 and i < self.n_centroids-1 else row_thresholds[0]-1e-6
+                    curr_means.sort()
                     row_thresholds = (curr_means[:-1] + curr_means[1:]) / 2.0
                 
                 y_hat = curr_means[curr_indices]
@@ -108,13 +117,15 @@ class BiasedDequant:
                         if i == 0: curr_means[i] = row_thresholds[0] - 1e-6
                         elif i == self.n_centroids - 1: curr_means[i] = row_thresholds[-1] + 1e-6
                         else: curr_means[i] = (row_thresholds[i - 1] + row_thresholds[i]) / 2.0
+                curr_means.sort()
                 row_thresholds = (curr_means[:-1] + curr_means[1:]) / 2.0
 
-            best_bin_means = curr_means.copy()
-            best_indices = curr_indices.copy()
+            # Final assignment
+            curr_indices = np.digitize(y_row, row_thresholds)
+            curr_indices = np.clip(curr_indices, 0, self.n_centroids - 1)
             
-            indices[r] = best_indices
-            bin_means[r] = best_bin_means
+            indices[r] = curr_indices
+            bin_means[r] = curr_means
 
         if single:
             return indices[0], norms[0], bin_means[0]
