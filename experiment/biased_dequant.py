@@ -1,14 +1,14 @@
-"""BiasedDequant: Optimized quantization using K-Means++ Initialization.
+"""BiasedDequant: Optimized quantization using Multi-Initial K-Means++.
 
-Uses the K-Means++ initialization algorithm to select initial centroids that
-are well-spread across the distribution, improving convergence.
+Runs multiple K-Means++ initializations and selects the best one after a few
+fast Lloyd-Max steps for deep refinement.
 """
 
 import numpy as np
 from .codebook import optimal_centroids
 
 class BiasedDequant:
-    """A quantizer that uses bin means for dequantization with K-Means++ Initialization."""
+    """A quantizer that uses bin means for dequantization with Multi-Initial K-Means++."""
 
     def __init__(self, d: int, bit_width: int, seed: int = 42):
         self.d = d
@@ -37,39 +37,48 @@ class BiasedDequant:
         for r in range(batch_size):
             y_row = y[r]
             
-            # K-Means++ Initialization
-            centroids = [self.rng.choice(y_row)]
-            for _ in range(self.n_centroids - 1):
-                dists = np.min([np.abs(y_row - c) for c in centroids], axis=0)
-                probs = dists**2 / np.sum(dists**2)
-                centroids.append(self.rng.choice(y_row, p=probs))
+            best_init_mse = float('inf')
+            best_init_means = None
             
-            curr_means = np.sort(np.array(centroids))
-            row_thresholds = (curr_means[:-1] + curr_means[1:]) / 2.0
-            
-            # Lloyd-Max (20 steps)
+            # NEW IDEA: 3 independent K-Means++ attempts
+            for _ in range(3):
+                centroids = [self.rng.choice(y_row)]
+                for _ in range(self.n_centroids - 1):
+                    dists = np.min([np.abs(y_row - c) for c in centroids], axis=0)
+                    probs = dists**2 / (np.sum(dists**2) + 1e-10)
+                    centroids.append(self.rng.choice(y_row, p=probs))
+                
+                curr_means = np.sort(np.array(centroids))
+                # Fast eval (5 steps)
+                for _ in range(5):
+                    row_thresholds = (curr_means[:-1] + curr_means[1:]) / 2.0
+                    curr_indices = np.digitize(y_row, row_thresholds)
+                    curr_indices = np.clip(curr_indices, 0, self.n_centroids - 1)
+                    for i in range(self.n_centroids):
+                        mask = (curr_indices == i)
+                        if np.any(mask): curr_means[i] = np.mean(y_row[mask])
+                    curr_means.sort()
+                
+                mse = np.mean((y_row - curr_means[curr_indices])**2)
+                if mse < best_init_mse:
+                    best_init_mse = mse
+                    best_init_means = curr_means.copy()
+
+            curr_means = best_init_means
+            # Deep Refinement (20 steps)
             for step in range(20):
+                row_thresholds = (curr_means[:-1] + curr_means[1:]) / 2.0
                 curr_indices = np.digitize(y_row, row_thresholds)
                 curr_indices = np.clip(curr_indices, 0, self.n_centroids - 1)
-                
                 for i in range(self.n_centroids):
                     mask = (curr_indices == i)
                     if np.any(mask):
                         bin_data = y_row[mask]
                         alpha = 0.5 * (1.0 - step / 20.0)
                         curr_means[i] = (1 - alpha) * np.mean(bin_data) + alpha * np.median(bin_data)
-                    else:
-                        if i == 0: curr_means[i] = row_thresholds[0] - 1e-6
-                        elif i == self.n_centroids - 1: curr_means[i] = row_thresholds[-1] + 1e-6
-                        else: curr_means[i] = (row_thresholds[i-1] + row_thresholds[i]) / 2.0
                 curr_means.sort()
-                row_thresholds = (curr_means[:-1] + curr_means[1:]) / 2.0
-                
-                if step < 10:
-                    jitter_scale = (1.0 - step / 10.0) * (row_thresholds[-1] - row_thresholds[0]) * 0.01
-                    row_thresholds += self.rng.normal(0, jitter_scale, size=row_thresholds.shape)
-                    row_thresholds.sort()
             
+            # Final mean assignment
             for i in range(self.n_centroids):
                 mask = (curr_indices == i)
                 if np.any(mask):
