@@ -49,8 +49,8 @@ class BiasedDequant:
             # Start with base thresholds
             row_thresholds = base_thresholds.copy()
             
-            # Lloyd-Max iterations (10 for even better convergence)
-            for _ in range(10):
+            # Lloyd-Max iterations (20 for full convergence)
+            for _ in range(20):
                 idx_row = np.digitize(y_row, row_thresholds)
                 idx_row = np.clip(idx_row, 0, self.n_centroids - 1)
                 
