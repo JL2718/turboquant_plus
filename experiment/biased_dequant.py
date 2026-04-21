@@ -1,14 +1,14 @@
-"""BiasedDequant: Optimized quantization using Density-Weighted Centroid Update.
+"""BiasedDequant: Optimized quantization using Iterative Threshold Jittering.
 
-Uses a combination of bin mean and median during Lloyd-Max updates to
-provide better convergence in the presence of skewed data/outliers.
+Adds small random jitter to thresholds during early Lloyd-Max steps to help
+escape local minima and improve global convergence.
 """
 
 import numpy as np
 from .codebook import optimal_centroids
 
 class BiasedDequant:
-    """A quantizer that uses bin means for dequantization with Density-Weighted Updates."""
+    """A quantizer that uses bin means for dequantization with Threshold Jittering."""
 
     def __init__(self, d: int, bit_width: int, seed: int = 42):
         self.d = d
@@ -35,7 +35,7 @@ class BiasedDequant:
         for r in range(batch_size):
             y_row = y[r]
             
-            # Use trimmed percentile for robust start
+            # Robust initialization
             row_thresholds = np.linspace(np.percentile(y_row, 0.5), np.percentile(y_row, 99.5), self.n_centroids + 1)[1:-1]
             
             curr_means = np.zeros(self.n_centroids)
@@ -49,9 +49,7 @@ class BiasedDequant:
                     mask = (curr_indices == i)
                     if np.any(mask):
                         bin_data = y_row[mask]
-                        # NEW IDEA: Blend mean and median for centroid update
-                        # This can act as a regularizer against extreme values in early steps
-                        alpha = 0.5 * (1.0 - step / 20.0) # Move from median toward mean
+                        alpha = 0.5 * (1.0 - step / 20.0)
                         curr_means[i] = (1 - alpha) * np.mean(bin_data) + alpha * np.median(bin_data)
                     else:
                         if i == 0: curr_means[i] = row_thresholds[0] - 1e-6
@@ -59,8 +57,14 @@ class BiasedDequant:
                         else: curr_means[i] = (row_thresholds[i-1] + row_thresholds[i]) / 2.0
                 curr_means.sort()
                 row_thresholds = (curr_means[:-1] + curr_means[1:]) / 2.0
+                
+                # NEW IDEA: Add decaying jitter to thresholds
+                if step < 10:
+                    jitter_scale = (1.0 - step / 10.0) * (row_thresholds[-1] - row_thresholds[0]) * 0.01
+                    row_thresholds += self.rng.normal(0, jitter_scale, size=row_thresholds.shape)
+                    row_thresholds.sort()
             
-            # Final assignment MUST use actual mean for MSE optimality
+            # Final assignment
             for i in range(self.n_centroids):
                 mask = (curr_indices == i)
                 if np.any(mask):
