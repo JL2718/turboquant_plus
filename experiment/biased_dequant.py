@@ -56,7 +56,7 @@ class BiasedDequant:
             inits.append(np.percentile(y_row, np.linspace(1, 99, self.n_centroids + 1)[1:-1]))
             
             # 3. Random samples as centroids (thresholds as midpoints)
-            for s in range(100):
+            for s in range(40):
                 seeds = self.rng.choice(y_row, self.n_centroids, replace=False)
                 seeds.sort()
                 # Ensure unique and strictly increasing thresholds
@@ -71,11 +71,11 @@ class BiasedDequant:
             best_init_mse = float('inf')
             best_init_thresholds = None
             
-            # Phase 1: Fast evaluation of initializations (20 steps)
+            # Phase 1: Fast evaluation of initializations (60 steps)
             for start_thresholds in inits:
                 row_thresholds = start_thresholds.copy()
                 curr_means = np.zeros(self.n_centroids)
-                for _ in range(20):
+                for _ in range(60):
                     curr_indices = np.digitize(y_row, row_thresholds)
                     curr_indices = np.clip(curr_indices, 0, self.n_centroids - 1)
                     for i in range(self.n_centroids):
