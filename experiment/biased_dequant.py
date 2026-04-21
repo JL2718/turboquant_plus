@@ -56,7 +56,7 @@ class BiasedDequant:
             inits.append(np.percentile(y_row, np.linspace(1, 99, self.n_centroids + 1)[1:-1]))
             
             # 3. Random samples as centroids (thresholds as midpoints)
-            for s in range(20):
+            for s in range(40):
                 seeds = self.rng.choice(y_row, self.n_centroids, replace=False)
                 seeds.sort()
                 # Ensure unique and strictly increasing thresholds
