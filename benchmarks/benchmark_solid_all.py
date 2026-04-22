@@ -13,6 +13,7 @@ from experiment.layers.normalize import NormalizeLayer
 from experiment.layers.rotate import RotateLayer
 from experiment.layers.fixed_gaussian import FixedGaussianLayer
 from experiment.layers.lloyd_max import LloydMaxLayer
+from experiment.layers.boq import BOQLayer
 from experiment.layers.channel_scale import ChannelScaleLayer
 from experiment.layers.qjl import QJLLayer
 from experiment.pipelines.pipeline import QuantizationPipeline, TwoStagePipeline
@@ -43,31 +44,6 @@ class TypicalUniformQuant:
     def get_bpw(self, d, batch_size):
         return self.bit_width + 64/d
 
-# --- New SOLID Layers ---
-class FastRotateLayer(ILayer[NormalizedVector, RotatedVector]):
-    def __init__(self, d: int, seed: int = 42):
-        self.d = d
-        rng = np.random.default_rng(seed)
-        self.s1, self.s2, self.padded_d = random_rotation_fast(d, rng)
-    def forward(self, x: NormalizedVector) -> RotatedVector:
-        rotated_data = apply_fast_rotation_batch(x.data, self.s1, self.s2, self.padded_d)
-        return RotatedVector(data=rotated_data, rotation_matrix=None)
-    def backward(self, y: RotatedVector, trace: Optional[List[BaseData]] = None) -> NormalizedVector:
-        batch, d_p = y.data.shape[0], self.padded_d
-        orig = np.zeros((batch, d_p))
-        orig[:, :self.d] = y.data
-        orig *= self.s2[np.newaxis, :]
-        n = d_p
-        h = 1
-        while h < n:
-            reshaped = orig.reshape(batch, n // (h * 2), 2, h)
-            a, b = reshaped[:, :, 0, :].copy(), reshaped[:, :, 1, :].copy()
-            reshaped[:, :, 0, :], reshaped[:, :, 1, :] = a + b, a - b
-            orig, h = reshaped.reshape(batch, n), h * 2
-        orig /= np.sqrt(n)
-        orig *= self.s1[np.newaxis, :]
-        return NormalizedVector(data=orig[:, :self.d], norms=None)
-
 # --- Utility Functions ---
 def get_real_k_cache():
     print(f"Loading {MODEL_NAME} for real data extraction...")
@@ -90,22 +66,19 @@ def get_pipelines(d, bit_width):
     # 2. PolarQuant (Alg 1)
     pq_pipe = QuantizationPipeline([NormalizeLayer(), RotateLayer(d=d, seed=42), FixedGaussianLayer(d=d, bit_width=bit_width)])
 
-    # 3. Iteration 51 (NoRot)
-    iter51_pipe = QuantizationPipeline([ChannelScaleLayer(), NormalizeLayer(), LloydMaxLayer(bit_width=bit_width, n_inits=5, n_refine=20, seed=42)])
+    # 3. BOQ (Bias-Optimal Quantization)
+    boq_pipe = QuantizationPipeline([ChannelScaleLayer(), NormalizeLayer(), BOQLayer(bit_width=bit_width, n_inits=5, n_refine=20, seed=42)])
 
-    # 4. Rotor-style
-    rotor_pipe = QuantizationPipeline([NormalizeLayer(), FastRotateLayer(d=d, seed=42), LloydMaxLayer(bit_width=bit_width, n_inits=5, n_refine=20, seed=42)])
-
-    return {"TurboQuant (Alg 2)": tq_pipe, "PolarQuant (Alg 1)": pq_pipe, "Iter 51 (NoRot)": iter51_pipe, "Rotor-style (FastRot)": rotor_pipe}
+    return {"TurboQuant (Alg 2)": tq_pipe, "PolarQuant (Alg 1)": pq_pipe, "BOQ (Bias-Optimal)": boq_pipe}
 
 def calculate_pipeline_bpw(name, d, batch_size, bit_width):
     if "TurboQuant" in name: return bit_width + 64/d
-    elif "Iter 51" in name: return bit_width + 32/d + 32/batch_size
-    elif "PolarQuant" in name or "Rotor" in name: return bit_width + 32/d
+    elif "BOQ" in name: return bit_width + 32/d + 32/batch_size
+    elif "PolarQuant" in name: return bit_width + 32/d
     else: return bit_width
 
 # --- Main Benchmark ---
-def run_benchmarks(bit_widths=[2, 3, 4, 5, 6, 7, 8]):
+def run_benchmarks(bit_widths=[3, 4]):
     d = 1536
     rng = np.random.default_rng(42)
     
@@ -157,4 +130,4 @@ def run_benchmarks(bit_widths=[2, 3, 4, 5, 6, 7, 8]):
         print("-" * 110)
 
 if __name__ == "__main__":
-    run_benchmarks(bit_widths=[2, 3, 4, 5, 6, 7, 8])
+    run_benchmarks(bit_widths=[3, 4])
