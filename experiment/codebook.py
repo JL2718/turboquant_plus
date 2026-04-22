@@ -22,6 +22,10 @@ def optimal_centroids(bit_width: int, d: int) -> np.ndarray:
     Returns:
         Sorted array of 2^bit_width centroids.
     """
+    if bit_width == 0:
+        # One bin covering everything (mean of distribution is 0)
+        return np.array([0.0])
+
     n_centroids = 1 << bit_width
 
     if bit_width == 1:
@@ -36,16 +40,11 @@ def optimal_centroids(bit_width: int, d: int) -> np.ndarray:
 
 
 def _lloyds_gaussian(n_centroids: int, sigma: float, n_iter: int = 100) -> np.ndarray:
-    """Lloyd's algorithm (iterative k-means) for optimal scalar quantization of N(0, sigma²).
+    """Lloyd's algorithm (iterative k-means) for optimal scalar quantization of N(0, sigma²)."""
+    if n_centroids == 2:
+        val = sigma * np.sqrt(2.0 / np.pi)
+        return np.array([-val, val])
 
-    Args:
-        n_centroids: Number of quantization levels (2^b).
-        sigma: Standard deviation of the Gaussian.
-        n_iter: Number of Lloyd iterations.
-
-    Returns:
-        Sorted array of optimal centroids.
-    """
     # Initialize boundary positions from uniform quantiles
     boundaries = stats.norm.ppf(
         np.linspace(0, 1, n_centroids + 1)[1:-1], scale=sigma
