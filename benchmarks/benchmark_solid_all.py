@@ -23,7 +23,7 @@ from experiment.core.interfaces import ILayer
 MODEL_NAME = "Qwen/Qwen2.5-0.5B"
 
 # --- Baseline Quantizer ---
-class Typical4BitQuant:
+class TypicalUniformQuant:
     def __init__(self, bit_width=4):
         self.bit_width = bit_width
         self.n_levels = 1 << bit_width
@@ -105,14 +105,14 @@ def calculate_pipeline_bpw(name, d, batch_size, bit_width):
     else: return bit_width
 
 # --- Main Benchmark ---
-def run_benchmarks():
-    d, bit_width = 1536, 4
+def run_benchmarks(bit_widths=[2, 3, 4, 5, 6, 7, 8]):
+    d = 1536
     rng = np.random.default_rng(42)
     
     # 1. SYNTHETIC
-    print("\n" + "="*95)
-    print(f"{'PHASE 1: SYNTHETIC DATA (d='+str(d)+')':<40} | {'MSE':<12} | {'BPW':<8}")
-    print("="*95)
+    print("\n" + "="*110)
+    print(f"{'PHASE 1: SYNTHETIC DATA (d='+str(d)+')':<40} | {'Bits':<6} | {'MSE':<12} | {'BPW':<8}")
+    print("="*110)
     n_samples = 200
     x_syn = rng.standard_normal((n_samples, d))
     outliers = rng.standard_normal((n_samples, d)) * 10.0
@@ -120,37 +120,41 @@ def run_benchmarks():
     x_syn = (x_syn * (1 - mask) + outliers * mask)
     x_syn /= np.linalg.norm(x_syn, axis=1, keepdims=True)
 
-    typ = Typical4BitQuant(bit_width=bit_width)
-    idx, mn, mx = typ.quantize(x_syn)
-    mse_typ = np.mean((x_syn - typ.dequantize(idx, mn, mx))**2)
-    print(f"{'Typical 4-bit Uniform':<40} | {mse_typ:.10f} | {typ.get_bpw(d, n_samples):.4f}")
+    for b in bit_widths:
+        typ = TypicalUniformQuant(bit_width=b)
+        idx, mn, mx = typ.quantize(x_syn)
+        mse_typ = np.mean((x_syn - typ.dequantize(idx, mn, mx))**2)
+        print(f"{'Typical Uniform':<40} | {b:<6} | {mse_typ:.10f} | {typ.get_bpw(d, n_samples):.4f}")
 
-    pipelines = get_pipelines(d, bit_width)
-    for name, pipe in pipelines.items():
-        res = pipe.run_full_cycle(x_syn)
-        bpw = calculate_pipeline_bpw(name, d, n_samples, bit_width)
-        print(f"{name:<40} | {res['mse']:.10f} | {bpw:.4f}")
+        pipelines = get_pipelines(d, b)
+        for name, pipe in pipelines.items():
+            res = pipe.run_full_cycle(x_syn)
+            bpw = calculate_pipeline_bpw(name, d, n_samples, b)
+            print(f"{name:<40} | {b:<6} | {res['mse']:.10f} | {bpw:.4f}")
+        print("-" * 110)
 
     # 2. REAL MODEL
-    print("\n" + "="*95)
-    print(f"{'PHASE 2: REAL QWEN2.5 K-CACHE':<40} | {'MSE':<12} | {'BPW':<8}")
-    print("="*95)
+    print("\n" + "="*110)
+    print(f"{'PHASE 2: REAL QWEN2.5 K-CACHE':<40} | {'Bits':<6} | {'MSE':<12} | {'BPW':<8}")
+    print("="*110)
     k_real = get_real_k_cache() 
     num_heads, seq_len, head_dim = k_real.shape
     x_real = k_real.reshape(-1, head_dim).astype(np.float32)
     x_real /= (np.linalg.norm(x_real, axis=1, keepdims=True) + 1e-10)
     batch_real = x_real.shape[0]
 
-    typ_real = Typical4BitQuant(bit_width=bit_width)
-    idx, mn, mx = typ_real.quantize(x_real)
-    mse_typ_real = np.mean((x_real - typ_real.dequantize(idx, mn, mx))**2)
-    print(f"{'Typical 4-bit Uniform':<40} | {mse_typ_real:.10f} | {typ_real.get_bpw(head_dim, batch_real):.4f}")
+    for b in bit_widths:
+        typ_real = TypicalUniformQuant(bit_width=b)
+        idx, mn, mx = typ_real.quantize(x_real)
+        mse_typ_real = np.mean((x_real - typ_real.dequantize(idx, mn, mx))**2)
+        print(f"{'Typical Uniform':<40} | {b:<6} | {mse_typ_real:.10f} | {typ_real.get_bpw(head_dim, batch_real):.4f}")
 
-    pipelines_real = get_pipelines(head_dim, bit_width)
-    for name, pipe in pipelines_real.items():
-        res = pipe.run_full_cycle(x_real)
-        bpw = calculate_pipeline_bpw(name, head_dim, batch_real, bit_width)
-        print(f"{name:<40} | {res['mse']:.10f} | {bpw:.4f}")
+        pipelines_real = get_pipelines(head_dim, b)
+        for name, pipe in pipelines_real.items():
+            res = pipe.run_full_cycle(x_real)
+            bpw = calculate_pipeline_bpw(name, head_dim, batch_real, b)
+            print(f"{name:<40} | {b:<6} | {res['mse']:.10f} | {bpw:.4f}")
+        print("-" * 110)
 
 if __name__ == "__main__":
-    run_benchmarks()
+    run_benchmarks(bit_widths=[2, 3, 4, 5, 6, 7, 8])
