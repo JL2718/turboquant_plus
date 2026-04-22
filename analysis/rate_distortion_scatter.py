@@ -4,48 +4,49 @@ import numpy as np
 
 def plot_global_frontier():
     try:
-        with open("analysis/benchmark_results_fast.json", "r") as f:
+        with open("analysis/benchmark_results_hybrid.json", "r") as f:
             data = json.load(f)
     except FileNotFoundError:
-        print("Global benchmark results not found.")
+        print("Hybrid benchmark results not found.")
         return
 
     plt.figure(figsize=(12, 8))
+    # Extract unique method names
     methods = sorted(list(set(d['method'] for d in data)))
     cmap = plt.get_cmap('tab10')
     
     for i, method in enumerate(methods):
         method_data = [d for d in data if d['method'] == method]
         bpw = [d['bpw'] for d in method_data]
-        loss = [d['mse'] for d in method_data] # Using MSE for raw distortion
+        # Use Information Deficit as the Y-axis for definitive efficiency visualization
+        deficit = [d['deficit'] for d in method_data]
         bits = [d['bits'] for d in method_data]
         
         sort_idx = np.argsort(bpw)
         bpw = np.array(bpw)[sort_idx]
-        loss = np.array(loss)[sort_idx]
+        deficit = np.array(deficit)[sort_idx]
         bits = np.array(bits)[sort_idx]
         
         color = cmap(i)
-        marker = 's' if "BOQ" in method else 'o'
-        ls = '-' if "BOQ" in method or "FastRot" in method else '--'
+        marker = 'o'
+        if "KMeans" in method: marker = 's'
+        if "Hybrid" in method: marker = '^'
         
-        plt.plot(bpw, loss, marker=marker, ls=ls, label=method, color=color, markersize=7, alpha=0.8)
+        plt.plot(bpw, deficit, marker=marker, label=method, color=color, markersize=8, alpha=0.8)
         
         for j, b in enumerate(bits):
-            if b in [2, 4, 8]:
-                plt.annotate(f"{b}b", (bpw[j], loss[j]), textcoords="offset points", 
-                             xytext=(0,8), ha='center', fontsize=8)
+            plt.annotate(f"{b}b", (bpw[j], deficit[j]), textcoords="offset points", 
+                         xytext=(0,10), ha='center', fontsize=9)
 
-    plt.title("Head-Global Rate-Distortion Frontier (All Layers, d=128)")
-    plt.xlabel("Bits Per Weight (BPW) - amortized across 28 layers")
-    plt.ylabel("Mean Squared Error (MSE)")
-    plt.yscale('log')
-    plt.grid(True, which="both", ls="-", alpha=0.2)
-    plt.legend()
+    plt.title("Information Retrieval Deficit: Stored bits vs. Recovered Precision")
+    plt.xlabel("Bits Per Weight (BPW) - including amortized metadata")
+    plt.ylabel("Information Deficit (Bits) - [Lower is more efficient]")
+    plt.grid(True, which="both", ls="-", alpha=0.3)
+    plt.legend(bbox_to_anchor=(1.05, 1), loc='upper left')
     
     plt.tight_layout()
-    plt.savefig("analysis/rate_distortion_global_frontier.png", dpi=300)
-    print("Saved 'analysis/rate_distortion_global_frontier.png'")
+    plt.savefig("analysis/information_deficit_frontier.png", dpi=300)
+    print("Saved 'analysis/information_deficit_frontier.png'")
 
 if __name__ == "__main__":
     plot_global_frontier()

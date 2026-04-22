@@ -10,60 +10,52 @@ sys.path.insert(0, os.getcwd())
 from experiment.layers.normalize import NormalizeLayer
 from experiment.layers.rotate import RotateLayer
 from experiment.layers.fixed_gaussian import FixedGaussianLayer
-from experiment.layers.boq import BOQLayer
+from experiment.layers.kmeans import KMeansLayer
 from experiment.layers.channel_scale import ChannelScaleLayer
 from experiment.layers.reshape import ReshapeLayer
 from experiment.layers.qjl import QJLLayer
 from experiment.pipelines.pipeline import QuantizationPipeline, TwoStagePipeline
+from experiment.core.centroids import arithmetic_mean, smsr_centroid
 
 # Load real model data utility from benchmark script
-from benchmarks.benchmark_solid_all import get_kv_batch, FastRotateLayer
+from benchmarks.benchmark_solid_all import get_kv_batch_global, FastRotateLayer
 
-def analyze_top_candidates_fast():
-    print("Collecting real model K-cache data (Fast Batch)...")
-    X = get_kv_batch(batch_size=64) 
-    n, d = X.shape
-    X_norm = X / (np.linalg.norm(X, axis=1, keepdims=True) + 1e-10)
+def analyze_top_candidates_definitive():
+    print("Collecting real model K-cache data (Global Batch)...")
+    k_all = get_kv_batch_global() # (num_layers, num_heads, seq_len, head_dim)
+    num_layers, num_heads, seq_len, head_dim = k_all.shape
+    
+    # Combined per head
+    X_global = k_all.transpose(1, 0, 2, 3).reshape(num_heads, -1, head_dim)
+    head_0 = X_global[0]
+    head_0_norm = head_0 / (np.linalg.norm(head_0, axis=1, keepdims=True) + 1e-10)
     
     bit_width = 4
+    d = head_dim
     
-    # Define Ultimate Candidates
+    # Define Definitive Top Candidates
     pipelines = {
-        "TurboQuant (Base)": TwoStagePipeline(
-            QuantizationPipeline([
-                NormalizeLayer(), 
-                RotateLayer(d=d, seed=42), 
-                ReshapeLayer(target_shape=(-1,)),
-                FixedGaussianLayer(d_original=d, bit_width=bit_width - 1),
-                ReshapeLayer(target_shape=(n, d))
-            ]),
+        "TurboQuant-Orig": TwoStagePipeline(
+            QuantizationPipeline([NormalizeLayer(), RotateLayer(d=d, seed=42), FixedGaussianLayer(d_original=d, bit_width=bit_width-1)]),
             QuantizationPipeline([QJLLayer(d=d, seed=42+1000)])
         ),
-        "BOQ (NoRot)": QuantizationPipeline([
-            ChannelScaleLayer(), 
-            NormalizeLayer(), 
-            ReshapeLayer(target_shape=(-1,)),
-            BOQLayer(bit_width=bit_width, seed=42),
-            ReshapeLayer(target_shape=(n, d))
+        "KMeans-SMSR": QuantizationPipeline([
+            ChannelScaleLayer(), NormalizeLayer(), KMeansLayer(bit_width=bit_width, centroid_func=smsr_centroid)
         ]),
-        "FastRot -> BOQ": QuantizationPipeline([
-            NormalizeLayer(), 
-            FastRotateLayer(d=d, seed=42), 
-            ReshapeLayer(target_shape=(-1,)),
-            BOQLayer(bit_width=bit_width, seed=42),
-            ReshapeLayer(target_shape=(n, d))
+        "Hybrid-SMSR": QuantizationPipeline([
+            NormalizeLayer(), FastRotateLayer(d=d, seed=42), KMeansLayer(bit_width=bit_width, centroid_func=smsr_centroid)
         ])
     }
 
     # Collect Residuals
     residuals = {}
-    print("Calculating residuals for candidates...")
+    print("Calculating residuals for definitive candidates...")
     for name, pipe in pipelines.items():
-        res = pipe.run_full_cycle(X_norm)
-        residuals[name] = (X_norm - res['reconstructed']).flatten()
+        res = pipe.run_full_cycle(head_0_norm)
+        residuals[name] = (head_0_norm - res['reconstructed']).flatten()
     
     # --- Statistics ---
-    print("\nError Statistics (4-bit, Fast Batch):")
+    print("\nError Statistics (4-bit, Global Batch):")
     for name, err in residuals.items():
         print(f"{name}:")
         print(f"  MSE: {np.mean(err**2):.2e}")
@@ -71,12 +63,12 @@ def analyze_top_candidates_fast():
 
     # --- Plots ---
     plt.figure(figsize=(14, 6))
-    colors = {'TurboQuant (Base)': 'blue', 'BOQ (NoRot)': 'green', 'FastRot -> BOQ': 'red'}
+    colors = {'TurboQuant-Orig': 'blue', 'KMeans-SMSR': 'green', 'Hybrid-SMSR': 'red'}
     
     plt.subplot(1, 2, 1)
     for name, err in residuals.items():
         plt.hist(err, bins=100, density=True, alpha=0.3, label=name, color=colors.get(name, 'black'))
-    plt.title("Fast Batch Error PDF Comparison (4-bit)")
+    plt.title("Definitive Error PDF Comparison (4-bit)")
     plt.yscale('log')
     plt.legend()
     plt.grid(True, alpha=0.2)
@@ -86,14 +78,14 @@ def analyze_top_candidates_fast():
         sorted_err = np.sort(np.abs(err))
         yvals = np.arange(len(sorted_err)) / float(len(sorted_err))
         plt.plot(sorted_err, yvals, label=name, color=colors.get(name, 'black'), lw=2)
-    plt.title("Fast Batch Error CDF Comparison (4-bit)")
+    plt.title("Definitive Error CDF Comparison (4-bit)")
     plt.xscale('log')
     plt.legend()
     plt.grid(True, alpha=0.2)
     
     plt.tight_layout()
-    plt.savefig("analysis/global_candidate_profiles.png", dpi=300)
-    print("Saved 'analysis/global_candidate_profiles.png'")
+    plt.savefig("analysis/definitive_profiles.png", dpi=300)
+    print("Saved 'analysis/definitive_profiles.png'")
 
 if __name__ == "__main__":
-    analyze_top_candidates_fast()
+    analyze_top_candidates_definitive()

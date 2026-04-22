@@ -5,34 +5,31 @@ from ..core.interfaces import ILayer
 from ..core.types import FloatVector, BaseData, NormalizedVector, QuantizedData, ScaledVector
 
 class QuantizationPipeline:
-    def __init__(self, layers: List[ILayer]):
+    def __init__(self, layers: List[ILayer], name: Optional[str] = None):
         self.layers = layers
+        self.name = name
         self.trace = []
+
+    def get_method_string(self) -> str:
+        return " -> ".join(layer.get_name() for layer in self.layers)
 
     def quantize(self, data: np.ndarray) -> BaseData:
         self.trace = []
         current = FloatVector(data=data)
-        self.trace.append(current) # T0: Input to L0
+        self.trace.append(current)
         for layer in self.layers:
             current = layer.forward(current)
-            self.trace.append(current) # T[i+1]: Output of Li
+            self.trace.append(current)
         return current
 
     def dequantize(self, compressed: BaseData) -> np.ndarray:
         current = compressed
-        # Layer [i] forward: T[i] -> T[i+1]
-        # Layer [i] backward: T[i+1] -> T[i]
         for i in range(len(self.layers) - 1, -1, -1):
             layer = self.layers[i]
-            # When calling Layer i backward, it needs its OWN forward output T[i+1]
-            # to retrieve any state it stored.
-            current = layer.backward(current, trace=[self.trace[i+1]])
-            
-            # RESHAPE logic for compatibility
+            current = layer.backward(current, trace=self.trace)
             input_state = self.trace[i]
             if current.data.shape != input_state.data.shape:
                 current.data = current.data.reshape(input_state.data.shape)
-        
         return current.data
 
     def get_total_metadata_bits(self, d: int, n: int) -> int:
@@ -43,7 +40,6 @@ class QuantizationPipeline:
         start_time = time.perf_counter()
         compressed = self.quantize(data)
         quant_time = time.perf_counter() - start_time
-        
         start_time = time.perf_counter()
         reconstructed = self.dequantize(compressed)
         dequant_time = time.perf_counter() - start_time
@@ -59,13 +55,19 @@ class QuantizationPipeline:
         bpw = base_bits + (metadata_bits / (n * d))
         return {
             "mse": mse, "bpw": bpw, "quant_time": quant_time, "dequant_time": dequant_time,
-            "reconstructed": reconstructed, "compressed": compressed
+            "reconstructed": reconstructed, "compressed": compressed,
+            "method": self.get_method_string(),
+            "name": self.name
         }
 
 class TwoStagePipeline:
-    def __init__(self, stage1: QuantizationPipeline, stage2: QuantizationPipeline):
+    def __init__(self, stage1: QuantizationPipeline, stage2: QuantizationPipeline, name: Optional[str] = None):
         self.stage1 = stage1
         self.stage2 = stage2
+        self.name = name
+
+    def get_method_string(self) -> str:
+        return f"[{self.stage1.get_method_string()}] + Residual:[{self.stage2.get_method_string()}]"
 
     def quantize(self, data: np.ndarray) -> tuple:
         comp1 = self.stage1.quantize(data)
@@ -101,5 +103,7 @@ class TwoStagePipeline:
         bpw = b1 + 1 + (metadata_bits / (n * d))
         return {
             "mse": mse, "bpw": bpw, "quant_time": quant_time, "dequant_time": dequant_time,
-            "reconstructed": reconstructed, "compressed": compressed
+            "reconstructed": reconstructed, "compressed": compressed,
+            "method": self.get_method_string(),
+            "name": self.name
         }

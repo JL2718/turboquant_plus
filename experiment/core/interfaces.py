@@ -1,9 +1,13 @@
 from abc import ABC, abstractmethod
-from typing import Generic, TypeVar, List, Optional
+from typing import Generic, TypeVar, List, Optional, Callable
 from .types import BaseData
+import numpy as np
 
 InT = TypeVar('InT', bound=BaseData)
 OutT = TypeVar('OutT', bound=BaseData)
+
+# Type for centroid calculation functions: (data) -> centroid_value
+CentroidFunc = Callable[[np.ndarray], float]
 
 class ILayer(Generic[InT, OutT], ABC):
     """Abstract interface for a bidirectional transformation layer."""
@@ -20,10 +24,10 @@ class ILayer(Generic[InT, OutT], ABC):
 
     @abstractmethod
     def get_metadata_bits(self, d: int, n: int) -> int:
-        """
-        Calculate the number of metadata bits stored by this layer.
-        Args:
-            d: Dimension of the vectors.
-            n: Number of vectors in the batch.
-        """
+        """Calculate the number of metadata bits stored by this layer."""
+        pass
+
+    @abstractmethod
+    def get_name(self) -> str:
+        """Return a descriptive name for this layer."""
         pass
