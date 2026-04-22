@@ -19,10 +19,10 @@ from experiment.layers.channel_scale import ChannelScaleLayer
 from experiment.layers.qjl import QJLLayer
 from experiment.pipelines.pipeline import QuantizationPipeline, TwoStagePipeline
 from experiment.rotation import random_rotation_fast, apply_fast_rotation_batch
-from experiment.core.types import NormalizedVector, RotatedVector, BaseData
+from experiment.core.types import NormalizedVector, RotatedVector, BaseData, FloatVector
 from experiment.core.interfaces import ILayer
 
-MODEL_NAME = "Qwen/Qwen2.5-0.5B"
+MODEL_NAME = "Qwen/Qwen2.5-1.5B"
 
 # --- Baseline Quantizer ---
 class TypicalUniformQuant:
@@ -70,86 +70,101 @@ class FastRotateLayer(ILayer[NormalizedVector, RotatedVector]):
         orig *= self.s1[np.newaxis, :]
         return NormalizedVector(data=orig[:, :self.d], norms=None)
 
-# --- Information Theory Metrics ---
-def calculate_information_loss(original, reconstructed):
-    orig_flat = original.flatten()
-    recon_flat = reconstructed.flatten()
-    if len(orig_flat) > 5000:
-        idx = np.random.choice(len(orig_flat), 5000, replace=False)
-        orig_flat, recon_flat = orig_flat[idx], recon_flat[idx]
-    rho = np.corrcoef(orig_flat, recon_flat)[0, 1]
-    return float(1.0 - (np.clip(rho, -1, 1)**2))
+# --- Theory Metrics ---
+def calculate_theory_metrics(original, reconstructed, bpw):
+    mse = np.mean((original - reconstructed)**2)
+    var = np.var(original)
+    if mse <= 1e-20: recovered_bits = bpw # effectively perfect
+    else: recovered_bits = 0.5 * np.log2(var / (mse + 1e-20))
+    deficit = bpw - recovered_bits
+    return float(recovered_bits), float(deficit)
 
-# --- Utility Functions ---
-def get_real_k_cache():
-    print(f"Loading {MODEL_NAME}...")
+# --- Updated Data Extraction ---
+def get_all_k_cache():
+    print(f"Loading {MODEL_NAME} for ALL layers extraction...")
     tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME, trust_remote_code=True)
     model = AutoModelForCausalLM.from_pretrained(MODEL_NAME, torch_dtype=torch.float16, device_map="cpu", trust_remote_code=True)
-    inputs = tokenizer("Benchmarking rate-distortion frontiers.", return_tensors="pt")
+    prompt = "Complex systems theory explores the emergence of behavior in large interconnected networks."
+    inputs = tokenizer(prompt, return_tensors="pt")
     with torch.no_grad():
         outputs = model(**inputs, use_cache=True)
     past_kv = outputs.past_key_values
-    k_layers = [layer[0].squeeze(0).numpy().astype(np.float32) for layer in past_kv]
-    return k_layers[0]
+    k_all = np.stack([layer[0].squeeze(0).numpy().astype(np.float32) for layer in past_kv])
+    return k_all
 
 def get_pipelines(d, bit_width):
     # 1. TurboQuant (Baseline)
     tq_s1 = QuantizationPipeline([NormalizeLayer(), RotateLayer(d=d, seed=42), FixedGaussianLayer(d=d, bit_width=bit_width-1)])
     tq_s2 = QuantizationPipeline([QJLLayer(d=d, seed=42+1000)])
     tq_pipe = TwoStagePipeline(tq_s1, tq_s2)
-
-    # 2. FastRot-Mean (The strong contender)
+    # 2. FastRot-Mean
     fastrot_mean = QuantizationPipeline([NormalizeLayer(), FastRotateLayer(d=d, seed=42), LloydMaxLayer(bit_width=bit_width, n_inits=5, n_refine=20, seed=42)])
-
-    # 3. FastRot-BOQ (The Hybrid: Rotation + SMSR)
-    fastrot_boq = QuantizationPipeline([NormalizeLayer(), FastRotateLayer(d=d, seed=42), BOQLayer(bit_width=bit_width, n_inits=5, n_refine=20, seed=42)])
-
-    # 4. BOQ (Bias-Optimal: NoRot + SMSR + Channel Scaling)
+    # 3. BOQ (Bias-Optimal: NoRot + SMSR + Channel Scaling)
     boq_full = QuantizationPipeline([ChannelScaleLayer(), NormalizeLayer(), BOQLayer(bit_width=bit_width, n_inits=5, n_refine=20, seed=42)])
-
-    # 5. BOQ-Lite (Bias-Optimal: NoRot + SMSR, No scaling)
+    # 4. BOQ-Lite (Bias-Optimal: NoRot + SMSR, No scaling)
     boq_lite = QuantizationPipeline([NormalizeLayer(), BOQLayer(bit_width=bit_width, n_inits=5, n_refine=20, seed=42)])
-
     return {
         "TurboQuant (Base)": tq_pipe,
         "FastRot-Mean": fastrot_mean,
-        "FastRot-BOQ (Hybrid)": fastrot_boq,
         "BOQ (Full)": boq_full,
         "BOQ-Lite": boq_lite
     }
 
-def calculate_pipeline_bpw(name, d, batch_size, bit_width):
-    if "TurboQuant" in name: return float(bit_width + 64/d)
-    elif "BOQ (Full)" in name: return float(bit_width + 32/d + 32/batch_size)
-    elif "BOQ-Lite" in name or "FastRot" in name or "PolarQuant" in name: return float(bit_width + 32/d)
-    else: return float(bit_width)
+def calculate_global_bpw(name, d, total_n, bit_width):
+    # n = num_layers * seq_len
+    if "TurboQuant" in name: return bit_width + 64/d
+    elif "BOQ (Full)" in name: return bit_width + 32/d + 32/total_n + (1<<bit_width)*32/(total_n*d)
+    elif "BOQ-Lite" in name or "FastRot" in name: return bit_width + 32/d + (1<<bit_width)*32/(total_n*d)
+    else: return bit_width
 
-def run_benchmarks():
+def run_global_benchmarks():
+    k_all = get_all_k_cache()
+    num_layers, num_heads, seq_len, head_dim = k_all.shape
+    X_global = k_all.transpose(1, 0, 2, 3).reshape(num_heads, -1, head_dim)
+    total_n = num_layers * seq_len
+    
     bit_widths = [2, 3, 4, 5, 6, 7, 8]
-    k_real = get_real_k_cache() 
-    num_heads, seq_len, head_dim = k_real.shape
-    x_real = k_real.reshape(-1, head_dim).astype(np.float32)
-    x_real /= (np.linalg.norm(x_real, axis=1, keepdims=True) + 1e-10)
-    batch_size = x_real.shape[0]
-
     all_results = []
-    print("\n" + "="*140)
-    print(f"{'METHOD COMPARISON (Real K-Cache, d='+str(head_dim)+')':<35} | {'Bits':<4} | {'MSE':<12} | {'BPW':<8} | {'Info Loss':<8}")
-    print("="*140)
+
+    print("\n" + "="*145)
+    print(f"{'HEAD-GLOBAL BATCH COMPARISON (d='+str(head_dim)+', n='+str(total_n)+')':<45} | {'Bits':<4} | {'MSE':<12} | {'BPW':<8} | {'Recovered':<10} | {'Deficit':<8}")
+    print("="*145)
 
     for b in bit_widths:
+        # Typical Uniform (still per-vector)
+        X_flat = X_global.reshape(-1, head_dim)
+        X_flat_norm = X_flat / (np.linalg.norm(X_flat, axis=1, keepdims=True) + 1e-10)
+        typ = TypicalUniformQuant(bit_width=b)
+        idx, mn, mx = typ.quantize(X_flat_norm)
+        recon_typ = typ.dequantize(idx, mn, mx)
+        mse_typ = float(np.mean((X_flat_norm - recon_typ)**2))
+        bpw_typ = float(typ.get_bpw(head_dim, X_flat_norm.shape[0]))
+        rec_typ, def_typ = calculate_theory_metrics(X_flat_norm, recon_typ, bpw_typ)
+        print(f"{'Typical Uniform (Per-Vector)':<45} | {b:<4} | {mse_typ:.10f} | {bpw_typ:.4f} | {rec_typ:<10.4f} | {def_typ:.4f}")
+        all_results.append({'method': 'Typical Uniform', 'bits': b, 'mse': mse_typ, 'bpw': bpw_typ, 'recovered': rec_typ, 'deficit': def_typ})
+
         pipelines = get_pipelines(head_dim, b)
         for name, pipe in pipelines.items():
-            res = pipe.run_full_cycle(x_real)
-            mse_val = float(res['mse'])
-            bpw = float(calculate_pipeline_bpw(name, head_dim, batch_size, b))
-            loss = calculate_information_loss(x_real, res['reconstructed'])
-            print(f"{name:<35} | {b:<4} | {mse_val:.10f} | {bpw:.4f} | {loss:.6f}")
-            all_results.append({'method': name, 'bits': b, 'mse': mse_val, 'bpw': bpw, 'loss': loss})
-        print("-" * 140)
+            recons = []
+            for h in range(num_heads):
+                head_data = X_global[h]
+                head_data_norm = head_data / (np.linalg.norm(head_data, axis=1, keepdims=True) + 1e-10)
+                res = pipe.run_full_cycle(head_data_norm)
+                recons.append(res['reconstructed'])
+                
+            X_hat_global = np.stack(recons)
+            X_ref_global = X_global / (np.linalg.norm(X_global, axis=2, keepdims=True) + 1e-10)
+            
+            mse_val = float(np.mean((X_ref_global - X_hat_global)**2))
+            bpw = float(calculate_global_bpw(name, head_dim, total_n, b))
+            rec, dfc = calculate_theory_metrics(X_ref_global, X_hat_global, bpw)
+            
+            print(f"{name:<45} | {b:<4} | {mse_val:.10f} | {bpw:.4f} | {rec:<10.4f} | {dfc:.4f}")
+            all_results.append({'method': name, 'bits': b, 'mse': mse_val, 'bpw': bpw, 'recovered': rec, 'deficit': dfc})
+        print("-" * 145)
 
-    with open("analysis/benchmark_results.json", "w") as f:
+    with open("analysis/benchmark_results_global.json", "w") as f:
         json.dump(all_results, f)
 
 if __name__ == "__main__":
-    run_benchmarks()
+    run_global_benchmarks()
