@@ -10,7 +10,7 @@ sys.path.insert(0, os.getcwd())
 from experiment.layers.normalize import NormalizeLayer
 from experiment.layers.rotate import RotateLayer
 from experiment.layers.fixed_gaussian import FixedGaussianLayer
-from experiment.layers.lloyd_max import LloydMaxLayer
+from experiment.layers.boq import BOQLayer
 from experiment.layers.channel_scale import ChannelScaleLayer
 from experiment.layers.qjl import QJLLayer
 from experiment.pipelines.pipeline import QuantizationPipeline, TwoStagePipeline
@@ -33,8 +33,8 @@ def analyze_error_distribution():
     tq_s2 = QuantizationPipeline([QJLLayer(d=d, seed=42+1000)])
     tq_pipe = TwoStagePipeline(tq_s1, tq_s2)
 
-    # 2. Pipeline: Iteration 51 (NoRot)
-    iter51_pipe = QuantizationPipeline([ChannelScaleLayer(), NormalizeLayer(), LloydMaxLayer(bit_width=bit_width, n_inits=5, n_refine=20, seed=42)])
+    # 2. Pipeline: BOQ (Bias-Optimal Quantization)
+    boq_pipe = QuantizationPipeline([ChannelScaleLayer(), NormalizeLayer(), BOQLayer(bit_width=bit_width, n_inits=5, n_refine=20, seed=42)])
 
     # Collect Residuals
     print("Calculating residuals...")
@@ -44,14 +44,14 @@ def analyze_error_distribution():
     recon_tq = tq_pipe.dequantize(comp_tq)
     err_tq = (x_real - recon_tq).flatten()
     
-    # Iter 51 Residual
-    comp_51 = iter51_pipe.quantize(x_real)
-    recon_51 = iter51_pipe.dequantize(comp_51)
-    err_51 = (x_real - recon_51).flatten()
+    # BOQ Residual
+    comp_boq = boq_pipe.quantize(x_real)
+    recon_boq = boq_pipe.dequantize(comp_boq)
+    err_boq = (x_real - recon_boq).flatten()
     
     # --- Statistics ---
     print("\nError Statistics:")
-    for name, err in [("TurboQuant", err_tq), ("Iteration 51", err_51)]:
+    for name, err in [("TurboQuant", err_tq), ("BOQ (Bias-Optimal)", err_boq)]:
         print(f"{name}:")
         print(f"  Variance: {np.var(err):.2e}")
         print(f"  Skewness: {skew(err):.4f}")
@@ -66,7 +66,7 @@ def analyze_error_distribution():
     # 1. PDF Comparison (Histogram)
     plt.subplot(1, 2, 1)
     plt.hist(err_tq, bins=100, density=True, alpha=0.5, label='TurboQuant (Rotated)', color='blue')
-    plt.hist(err_51, bins=100, density=True, alpha=0.5, label='Iteration 51 (NoRot)', color='green')
+    plt.hist(err_boq, bins=100, density=True, alpha=0.5, label='BOQ (Bias-Optimal)', color='red')
     plt.title("Error Probability Density Function (PDF)")
     plt.xlabel("Quantization Error (Residual)")
     plt.ylabel("Density")
@@ -77,11 +77,11 @@ def analyze_error_distribution():
     # 2. CDF Comparison
     plt.subplot(1, 2, 2)
     sorted_tq = np.sort(np.abs(err_tq))
-    sorted_51 = np.sort(np.abs(err_51))
+    sorted_boq = np.sort(np.abs(err_boq))
     yvals = np.arange(len(sorted_tq)) / float(len(sorted_tq))
     
     plt.plot(sorted_tq, yvals, label='TurboQuant (Rotated)', color='blue')
-    plt.plot(sorted_51, yvals, label='Iteration 51 (NoRot)', color='green')
+    plt.plot(sorted_boq, yvals, label='BOQ (Bias-Optimal)', color='red')
     plt.title("Error Cumulative Distribution Function (CDF)")
     plt.xlabel("Absolute Quantization Error")
     plt.ylabel("Cumulative Probability")
@@ -94,13 +94,12 @@ def analyze_error_distribution():
     print("Saved 'analysis/error_profiles.png'")
 
     # --- Sparsity Analysis ---
-    # Show that NoRot errors are more concentrated around zero
     thresh = 1e-4
     sparsity_tq = np.sum(np.abs(err_tq) < thresh) / len(err_tq)
-    sparsity_51 = np.sum(np.abs(err_51) < thresh) / len(err_51)
+    sparsity_boq = np.sum(np.abs(err_boq) < thresh) / len(err_boq)
     print(f"\nSparsity Analysis (Errors < {thresh}):")
-    print(f"  TurboQuant:   {sparsity_tq*100:.1f}%")
-    print(f"  Iteration 51: {sparsity_51*100:.1f}%")
+    print(f"  TurboQuant: {sparsity_tq*100:.1f}%")
+    print(f"  BOQ:        {sparsity_boq*100:.1f}%")
 
 if __name__ == "__main__":
     analyze_error_distribution()
