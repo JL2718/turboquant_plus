@@ -49,5 +49,5 @@ class UniformQuantizerLayer(ILayer[FloatVector, QuantizedData]):
             return 2 * 16
 
     def get_name(self) -> str:
-        suffix = "Mean" if self.use_bin_mean else "Std"
+        suffix = "Mean" if self.use_bin_mean else "Mid"
         return f"Uniform[{suffix}]{self.bit_width}b"

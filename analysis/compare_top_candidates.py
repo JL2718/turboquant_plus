@@ -44,7 +44,7 @@ def analyze_all_candidates_definitive():
         "Uniform-Mean": QuantizationPipeline([
             NormalizeLayer(), UniformQuantizerLayer(bit_width=bit_width, use_bin_mean=True)
         ]),
-        "Uniform-Std": QuantizationPipeline([
+        "Uniform-Mid": QuantizationPipeline([
             NormalizeLayer(), UniformQuantizerLayer(bit_width=bit_width, use_bin_mean=False)
         ])
     }
@@ -65,7 +65,7 @@ def analyze_all_candidates_definitive():
         'BOQ-SMSR': 'green', 
         'Hybrid-SMSR': 'red',
         'Uniform-Mean': 'orange',
-        'Uniform-Std': 'gray'
+        'Uniform-Mid': 'gray'
     }
     
     # 1. PDF Comparison

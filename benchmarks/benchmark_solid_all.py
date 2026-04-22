@@ -116,10 +116,10 @@ def get_pipelines(d, n_total, b):
     # 4. Uniform-Mean (norm -> uniform -> mean)
     uni_mean = QuantizationPipeline([NormalizeLayer(), UniformQuantizerLayer(bit_width=b, use_bin_mean=True)], name="Uniform-Mean")
     
-    # 5. Uniform-Std (Baseline)
-    uni_std = QuantizationPipeline([NormalizeLayer(), UniformQuantizerLayer(bit_width=b, use_bin_mean=False)], name="Uniform-Std")
+    # 5. Uniform-Mid (Midpoint estimator baseline)
+    uni_mid = QuantizationPipeline([NormalizeLayer(), UniformQuantizerLayer(bit_width=b, use_bin_mean=False)], name="Uniform-Mid")
 
-    return [tq_pipe, km_smsr, hybrid, uni_mean, uni_std]
+    return [tq_pipe, km_smsr, hybrid, uni_mean, uni_mid]
 
 def run_global_benchmarks():
     bit_widths = [1, 2, 3, 4, 5, 6, 7, 8]
