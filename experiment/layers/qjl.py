@@ -26,5 +26,5 @@ class QJLLayer(ILayer[FloatVector, QJLData]):
         scale = QJL_CONST / self.d * norms
         reconstructed *= scale[:, np.newaxis]
         return FloatVector(data=reconstructed)
-    def get_metadata_bits(self, d: int, n: int) -> int: return n * 32
+    def get_metadata_bits(self, d: int, n: int) -> int: return n * 16
     def get_name(self): return "QJL"

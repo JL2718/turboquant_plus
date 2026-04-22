@@ -39,4 +39,4 @@ class LloydMaxLayer(ILayer[FloatVector, QuantizedData]):
         return FloatVector(data=reconstructed)
 
     def get_metadata_bits(self, d: int, n: int) -> int:
-        return self.n_centroids * 32
+        return self.n_centroids * 16

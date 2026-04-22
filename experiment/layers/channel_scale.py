@@ -19,5 +19,5 @@ class ChannelScaleLayer(ILayer[FloatVector, ScaledVector]):
         if scales is None: raise ValueError("Scales missing.")
         data = y.data.reshape(-1, len(scales))
         return FloatVector(data=data * scales)
-    def get_metadata_bits(self, d, n): return d * 32
+    def get_metadata_bits(self, d, n): return d * 16
     def get_name(self): return "ChannelScale"

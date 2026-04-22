@@ -20,5 +20,5 @@ class NormalizeLayer(ILayer[FloatVector, NormalizedVector]):
         if norms is None: raise ValueError("Norms missing.")
         data = y.data.reshape(norms.shape[0], -1)
         return FloatVector(data=data * norms)
-    def get_metadata_bits(self, d, n): return n * 32
+    def get_metadata_bits(self, d, n): return n * 16
     def get_name(self): return "Normalize"

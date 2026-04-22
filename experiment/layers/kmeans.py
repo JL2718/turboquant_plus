@@ -32,7 +32,12 @@ class KMeansLayer(ILayer[FloatVector, QuantizedData]):
             for _ in range(half - 1):
                 sub_data = self.rng.choice(pos_data, size=min(len(pos_data), 10000))
                 dists = np.min([np.abs(sub_data - c) for c in centroids], axis=0)
-                probs = dists**2 / (np.sum(dists**2) + 1e-10)
+                probs = dists**2
+                probs_sum = np.sum(probs)
+                if probs_sum > 1e-12:
+                    probs = probs / probs_sum
+                else:
+                    probs = np.ones_like(probs) / len(probs)
                 centroids.append(self.rng.choice(sub_data, p=probs))
             c_pos = np.array(centroids)
             curr_means = np.sort(np.concatenate([-c_pos, c_pos]))
@@ -76,7 +81,7 @@ class KMeansLayer(ILayer[FloatVector, QuantizedData]):
         return FloatVector(data=y.centroids[y.data])
 
     def get_metadata_bits(self, d: int, n: int) -> int:
-        return self.n_centroids * 32
+        return self.n_centroids * 16
 
     def get_name(self):
         func_name = self.centroid_func.__name__.replace("_centroid", "").replace("arithmetic_", "")
