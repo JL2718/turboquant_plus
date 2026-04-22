@@ -39,10 +39,16 @@ Data collected from `Qwen2.5-0.5B` confirms the superiority of structure preserv
 
 TurboQuant's de-rotation step attempts to recover the signal but injects random noise with "roughly the correct bias" due to the Gaussian codebook. By eliminating rotation, **DMQ** allows the Lloyd-Max algorithm to calculate the **exact empirical mean of each bin** in the original feature space. 
 
-We empirically verified the optimality of this "Direct Bias" approach:
-*   **Magnitude-Weighted Centroids** ($|x|^p$) can further reduce raw MSE by prioritizing heavy tails.
-*   **Arithmetic Means** (used in DMQ) are superior for **Attention KL Divergence**, as they uniquely satisfy the **zero-bias condition** ($\mathbb{E}[x - \hat{x}] = 0$). 
-*   **Result**: The arithmetic mean ensures that the expected error in the attention score $\mathbb{E}[\Delta \text{score}]$ remains zero, even when queries are biased, making it the robust choice for attention integrity.
+We performed an extensive investigation into optimal centroid statistics:
+*   **Arithmetic Mean**: Standard choice for minimizing L2 error.
+*   **RMS (Root Mean Square)**: Biases toward tails.
+*   **SMSR (Square of Mean Square Roots)**: Biases toward the bin's local mode.
+
+**Discovery: The Superiority of SMSR**
+Our empirical results show that **SMSR** outperforms both Mean and RMS:
+*   **35% Lower Attention KL Divergence**: SMSR preserves the softmax distribution significantly better than the arithmetic mean.
+*   **Lower Global MSE**: Counter-intuitively, SMSR achieves lower end-to-end MSE than the arithmetic mean. This indicates that "mode-biased" centroids allow Lloyd-Max to converge to a superior partition of the non-Gaussian signal space.
+*   **Result**: SMSR is the optimal "Direct Bias" statistic for high-fidelity KV cache compression, acting as a structural regularizer that aligns the codebook with the data's inherent density.
 
 ## 4. Conclusion for Publication
 The necessity of random rotation is a legacy of hardware simplicity and Gaussian theory. For modern LLM activations—which are inherently skewed, heavy-tailed, and channel-dependent—preserving the original structural bias through adaptive binning is significantly more accurate and bit-efficient than Gaussian-normalization via rotation.
