@@ -50,3 +50,6 @@ class BOQLayer(ILayer[FloatVector, QuantizedData]):
 
     def get_metadata_bits(self, d: int, n: int) -> int:
         return self.n_centroids * 16
+
+    def get_name(self):
+        return f"BOQ{self.bit_width}b"
