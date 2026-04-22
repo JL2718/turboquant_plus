@@ -17,3 +17,13 @@ class ILayer(Generic[InT, OutT], ABC):
     def backward(self, y: OutT, trace: Optional[List[BaseData]] = None) -> InT:
         """Apply the inverse transformation."""
         pass
+
+    @abstractmethod
+    def get_metadata_bits(self, d: int, n: int) -> int:
+        """
+        Calculate the number of metadata bits stored by this layer.
+        Args:
+            d: Dimension of the vectors.
+            n: Number of vectors in the batch.
+        """
+        pass

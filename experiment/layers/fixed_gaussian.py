@@ -1,36 +1,29 @@
 import numpy as np
 from typing import List, Optional
 from ..core.interfaces import ILayer
-from ..core.types import RotatedVector, QuantizedData, BaseData
+from ..core.types import FloatVector, QuantizedData, BaseData, NormalizedVector
 from ..codebook import optimal_centroids, nearest_centroid_indices
 
-class FixedGaussianLayer(ILayer[RotatedVector, QuantizedData]):
-    """Layer that applies quantization using a fixed Gaussian-optimal codebook."""
+class FixedGaussianLayer(ILayer[FloatVector, QuantizedData]):
+    """Layer that applies quantization using a fixed Gaussian-optimal codebook. Processes 1D data."""
     
-    def __init__(self, d: int, bit_width: int, norm_correction: bool = True):
-        self.d = d
+    def __init__(self, d_original: int, bit_width: int, norm_correction: bool = True):
+        self.d_original = d_original
         self.bit_width = bit_width
-        self.centroids = optimal_centroids(bit_width, d)
+        self.centroids = optimal_centroids(bit_width, d_original)
         self.norm_correction = norm_correction
 
-    def forward(self, x: RotatedVector) -> QuantizedData:
-        data = x.data
+    def forward(self, x: FloatVector) -> QuantizedData:
+        # data is expected to be already normalized (unit range-ish)
+        data = x.data.flatten()
         indices = nearest_centroid_indices(data, self.centroids)
-        return QuantizedData(data=indices, centroids=self.centroids)
+        return QuantizedData(data=indices, centroids=self.centroids, bit_width=self.bit_width)
 
-    def backward(self, y: QuantizedData, trace: Optional[List[BaseData]] = None) -> RotatedVector:
-        indices = y.data
-        # Use centroids from object if present, else use own
-        centroids = y.centroids if y.centroids is not None else self.centroids
-        
-        # Look up centroids in the rotated domain.
-        y_hat = centroids[indices]
+    def backward(self, y: QuantizedData, trace: Optional[List[BaseData]] = None) -> FloatVector:
+        if isinstance(y, FloatVector):
+            return y
+        y_hat = self.centroids[y.data]
+        return FloatVector(data=y_hat)
 
-        # In the normalized domain (grp_norm = 1), norm_correction simplifies 
-        # to re-normalizing y_hat back to unit norm.
-        if self.norm_correction:
-            y_hat_norms = np.linalg.norm(y_hat, axis=-1, keepdims=True)
-            y_hat_norms = np.where(y_hat_norms > 1e-10, y_hat_norms, 1.0)
-            y_hat = y_hat / y_hat_norms
-        
-        return RotatedVector(data=y_hat, rotation_matrix=None)
+    def get_metadata_bits(self, d: int, n: int) -> int:
+        return 0

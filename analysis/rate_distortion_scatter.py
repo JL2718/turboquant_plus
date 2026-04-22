@@ -4,7 +4,7 @@ import numpy as np
 
 def plot_global_frontier():
     try:
-        with open("analysis/benchmark_results_ultimate.json", "r") as f:
+        with open("analysis/benchmark_results_fast.json", "r") as f:
             data = json.load(f)
     except FileNotFoundError:
         print("Global benchmark results not found.")

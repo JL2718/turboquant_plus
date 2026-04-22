@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 import numpy as np
 from abc import ABC
 
@@ -9,7 +9,7 @@ class BaseData(ABC):
 
 @dataclass
 class FloatVector(BaseData):
-    """Original float data or reconstructed data."""
+    """Float data (can be any shape)."""
     data: np.ndarray
 
 @dataclass
@@ -28,19 +28,14 @@ class ScaledVector(BaseData):
 class RotatedVector(BaseData):
     """Data transformed by an orthogonal rotation matrix."""
     data: np.ndarray
-    rotation_matrix: np.ndarray
+    rotation_matrix: Optional[np.ndarray] = None
 
 @dataclass
 class QuantizedData(BaseData):
     """Data mapped to codebook indices."""
-    data: np.ndarray  # This will store the indices
+    data: np.ndarray  # Indices
     centroids: np.ndarray
-
-@dataclass
-class ResidualVector(BaseData):
-    """Residual error after a quantization step."""
-    data: np.ndarray
-    original_data: np.ndarray  # To reconstruct the sum if needed
+    bit_width: int
 
 @dataclass
 class QJLData(BaseData):
@@ -48,17 +43,3 @@ class QJLData(BaseData):
     data: np.ndarray  # Sign bits {+1, -1}
     norms: np.ndarray # L2 norms of the residual before projection
     projection_matrix: np.ndarray
-
-@dataclass
-class CompressedBitstream(BaseData):
-    """Final compressed binary representation."""
-    data: np.ndarray  # The packed bitstream
-    shape: tuple
-    bit_width: float # Can be fractional for outlier strategies
-    metadata: dict = None
-
-    def bpw(self) -> float:
-        """Calculate Bits Per Weight."""
-        total_bits = self.data.nbytes * 8
-        num_elements = np.prod(self.shape)
-        return total_bits / num_elements

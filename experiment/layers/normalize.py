@@ -16,19 +16,25 @@ class NormalizeLayer(ILayer[FloatVector, NormalizedVector]):
         normalized_data = data / safe_norms
         return NormalizedVector(data=normalized_data, norms=safe_norms)
 
-    def backward(self, y: NormalizedVector, trace: Optional[List[BaseData]] = None) -> FloatVector:
-        # Try to find norms in input data first
+    def backward(self, y: BaseData, trace: Optional[List[BaseData]] = None) -> FloatVector:
         norms = getattr(y, 'norms', None)
-        
-        # If missing, look in trace (NormalizeLayer forward output is NormalizedVector)
         if norms is None and trace is not None:
             for item in trace:
                 if isinstance(item, NormalizedVector):
                     norms = item.norms
                     break
-                    
+        
         if norms is None:
-            raise ValueError("Normalization norms not found in data or trace.")
+            raise ValueError("Normalization norms not found in trace.")
             
-        reconstructed_data = y.data * norms
-        return FloatVector(data=reconstructed_data)
+        data = y.data
+        # data might be flat (N*D) or (N, D). 
+        # norms is (N, 1). 
+        n = norms.shape[0]
+        d = data.size // n
+        data_reshaped = data.reshape(n, d)
+            
+        return FloatVector(data=data_reshaped * norms)
+
+    def get_metadata_bits(self, d: int, n: int) -> int:
+        return n * 32

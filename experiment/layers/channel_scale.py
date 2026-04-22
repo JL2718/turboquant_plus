@@ -10,21 +10,20 @@ class ChannelScaleLayer(ILayer[FloatVector, ScaledVector]):
         self.epsilon = epsilon
 
     def forward(self, x: FloatVector) -> ScaledVector:
-        data = x.data
-        scales = np.max(np.abs(data), axis=0) + self.epsilon
-        scaled_data = data / scales
-        return ScaledVector(data=scaled_data, scales=scales)
+        scales = np.max(np.abs(x.data), axis=0) + self.epsilon
+        return ScaledVector(data=x.data / scales, scales=scales)
 
-    def backward(self, y: ScaledVector, trace: Optional[List[BaseData]] = None) -> FloatVector:
-        scales = getattr(y, 'scales', None)
-        if scales is None and trace is not None:
+    def backward(self, y: BaseData, trace: Optional[List[BaseData]] = None) -> FloatVector:
+        scales = None
+        if trace is not None:
             for item in trace:
                 if isinstance(item, ScaledVector):
                     scales = item.scales
                     break
-        
         if scales is None:
-            raise ValueError("Channel scales not found in data or trace.")
+            raise ValueError("Channel scales not found in trace.")
             
-        original_data = y.data * scales
-        return FloatVector(data=original_data)
+        return FloatVector(data=y.data * scales)
+
+    def get_metadata_bits(self, d: int, n: int) -> int:
+        return d * 32
